@@ -1,0 +1,18 @@
+# Build output
+/bin/
+*.test
+*.out
+
+# Models and databases
+*.gguf
+*.db
+*.db-wal
+*.db-shm
+
+# Local state and secrets
+.env
+.env.*
+.claude/settings.local.json
+.DS_Store
+__pycache__/
+.venv/
