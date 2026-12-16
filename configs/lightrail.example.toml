@@ -1,0 +1,47 @@
+[server]
+bind_loopback       = "127.0.0.1"
+bind_tailscale_iface = "tailscale0"
+port                = 8420
+allowed_hosts       = ["127.0.0.1:8420", "localhost:8420", "lenovo-llm:8420"] # auto-extended with tailscale0 IPs & MagicDNS FQDN
+allowed_source_hosts = ["100.64.0.0/10"]          # Git hosts LightRail may fetch from; default is any tailnet peer
+allowed_local_roots = []                          # Remote local_path disabled by default
+
+[auth]
+mode                = "none"                      # "none" on private tailnet | "bearer"
+
+[llama]
+bin                 = "/usr/local/bin/llama-server"
+pinned_commit       = "e14727229fb6b5abacc03f2e4d77e02a3f30b861"
+host                = "127.0.0.1"
+port                = 8081
+min_ctx             = 16384
+load_mode           = "none"                      # required by the [watchdog] memory limits (§9.4)
+
+[queue]
+chat_max_wait_s             = 60
+preempt_background_for_chat = false
+idle_evals                  = false
+
+[sandbox]
+default_mem_mib     = 768
+verify_timeout_s     = 300                        # default for budget.verify_timeout_seconds
+verify_timeout_max_s = 1800
+archive_max_mib      = 512                        # unpacked size limit for POST /v1/cas/archive
+pids_max            = 256
+allow_python_sdist  = false
+
+[watchdog]
+mem_crit_mib        = 300                         # new sandboxes need default_mem_mib + mem_crit_mib available
+cpu_pause_c         = 86
+cpu_resume_c        = 76
+nvme_warn_c         = 72
+
+[retention]
+workspaces_days     = 3
+turns_events_days   = 30
+ast_blobs_days      = 60
+mirrors_idle_days   = 90
+gocache_max_gib     = 4
+gomodcache_max_gib  = 4
+venvs_max_gib       = 4
+min_free_disk_gib   = 20
