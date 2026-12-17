@@ -198,18 +198,20 @@ The watchdog limits in §9.4 use the same numbers. With the largest allowed mode
 
 **`16,384` is the minimum context for agent runs.** At `12,288` the append-only log holds only `7,028` tokens, less than the `11,096` that a single `PLAN` visit may generate (seven free turns of `1,512` plus one forced turn of `512`), and an ordinary 40-turn run would compact about 8 times (§5.1).
 
-**KV size rules some models out before any test.** With `q8_0` (`34` bytes per `32` values), `KV MiB = values per token × ctx × 34/32 / 2^20`. The values per token below come from each model's published configuration and the pinned converter:
+**KV size rules some models out before any test.** With `q8_0` (`34` bytes per `32` values), `KV MiB = values per token × ctx × 34/32 / 2^20`. The values per token below come from the metadata of each published GGUF and the cache code of the pinned `llama.cpp`:
 
 | Model (staged file) | Left for KV + compute | KV at `16,384` | Result |
 | :--- | ---: | ---: | :--- |
-| `DeepSeek-Coder-V2-Lite` `Q4_K_M` | `3,963 MiB` | `488 MiB` | Fits, also at `24,576` (`732 MiB`) |
+| `DeepSeek-Coder-V2-Lite` `Q4_K_M` | `3,963 MiB` | `2,295 MiB` | Fits. Conditional at `24,576` (`3,443 MiB`): only `518 MiB` left for compute buffers |
 | `Ling-Coder-lite` `Q4_K_M` | `3,185 MiB` | `476 MiB` | Fits, also at `24,576` (`714 MiB`) |
 | `gemma-4-26B` `UD-IQ4_XS` | `881 MiB` | `~330 MiB` | Conditional. **Never with `--swa-full`**, which needs `1,870 MiB` |
 | `Devstral-Small-2-24B` `IQ4_XS` | `1,659 MiB` | `1,360 MiB` | Conditional: only `299 MiB` left for compute buffers |
 | `Qwen3-Coder-30B` `UD-Q3_K_XL` | `676 MiB` | `816 MiB` | **Cannot fit.** Restage a smaller file |
-| `GLM-4.7-Flash` `UD-Q3_K_XL` | `697 MiB` | `849 MiB` | **Cannot fit.** Restage a smaller file |
+| `GLM-4.7-Flash` `UD-Q3_K_XL` | `697 MiB` | `449 MiB` | Conditional: only `248 MiB` left for compute buffers |
 
-`lr model onboard` does this arithmetic from the GGUF metadata first and rejects a model that cannot fit without loading it. Replacements for the last two are the `UD-IQ3_XXS` files: `11.97 GiB` for Qwen3-Coder (about `772 MiB` left for compute buffers) and `12.02 GiB` for GLM (about `688 MiB`). Their lower precision must earn its place in `evals/`.
+**MLA models depend on the converter.** A `deepseek2` file with the keys `attention.key_length_mla` and `attention.value_length_mla` (GLM) caches only the compressed `K`, `576` values per layer and token. A file without them caches full `K` and `V`: `5,120` values per layer for `DeepSeek-Coder-V2-Lite`, whose published `Q4_K_M` is such a file. The same model converted again with the current converter needs only `258 MiB` at `16,384`.
+
+`lr model onboard` does this arithmetic from the GGUF metadata first and rejects a model that cannot fit without loading it. Smaller files for the last two are the `UD-IQ3_XXS` ones: `11.97 GiB` for Qwen3-Coder (about `772 MiB` left for compute buffers) and `12.02 GiB` for GLM (about `1,088 MiB`). Their lower precision must earn its place in `evals/`.
 
 `DeepSeek-Coder-V2-Lite` and `Ling-Coder-lite` have the widest headroom and are the **primary candidates**. `gpt-oss-coder` is the strongest model measured so far, and is conditional: in Ollama at `16,384` context it left about `1.4 GiB` available, against the `1,172 MiB` this budget expects with `lightraild` also running. Every conditional model stays only if onboarding proves that it fits at `min_ctx` (default `16,384`) with a `768 MiB` test process running at the same time. `--allow-small-ctx` onboards a model below `min_ctx` for evaluation only, and `lr model activate` refuses such a profile.
 
@@ -219,11 +221,11 @@ The GGUFs below are staged and SHA-256 verified on `lenovo-llm`. The two `gpt-os
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`gpt-oss-coder:latest`** *(Ollama blob)* | MoE, `gpt-oss` family | `~13 GB` (`14 GB` loaded) | `16,384` *(conditional)* | **Measured `5.31 / 16.98`** (Ollama, 16,384 ctx) | Best measured quality: `28/30` with its own settings. Needs the think-cap. Uses sliding-window attention. |
 | **`gpt-oss:20b`** *(Ollama blob)* | MoE (`20.9B` / **`3.6B`**) | `~13 GB` (`MXFP4`) | `8,192 – 16,384` | **Measured `5.28 / 16.83`** (Ollama, 8,192 ctx, no speculation) | Evaluation baseline. One benchmark task spent all 3,072 output tokens thinking and returned no code. |
-| **`DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf`** | MoE (`15.7B` / **`2.4B`**) | `9.65 GiB` | `16,384 – 24,576` | Preliminary `11.3 / 26.5` (see below) | Primary candidate. Fewest active parameters and the most RAM headroom. |
+| **`DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf`** | MoE (`15.7B` / **`2.4B`**) | `9.65 GiB` | `16,384`, `24,576` *(conditional)* | Preliminary `11.3 / 26.5` (see below) | Primary candidate. Fewest active parameters. |
 | **`Ling-Coder-lite.i1-Q4_K_M.gguf`** | MoE (`16.8B` / **`2.75B`**) | `10.41 GiB` | `16,384 – 24,576` | Pending (estimate `8–14`) | Primary candidate. Code-specialized MoE with comfortable headroom. |
 | **`gemma-4-26B-A4B-it-UD-IQ4_XS.gguf`** | MoE (`26B` / **`4.0B`**) | `12.66 GiB` | `16,384` *(conditional)* | Pending (estimate `5–9`) | Larger general MoE at 4-bit. |
 | **`Qwen3-Coder-30B-A3B-Instruct-UD-Q3_K_XL.gguf`** | MoE (`30.5B` / **`3.3B`**) | `12.86 GiB` | *(staged file cannot fit)* | Pending (estimate `6–11`) | Non-thinking agentic coder. Restage as `UD-IQ3_XXS`. |
-| **`GLM-4.7-Flash-UD-Q3_K_XL.gguf`** | MoE (`30B` / **`3.0B`**) | `12.84 GiB` | *(staged file cannot fit)* | Pending (estimate `6–11`) | Tool-use MoE. Restage as `UD-IQ3_XXS`. |
+| **`GLM-4.7-Flash-UD-Q3_K_XL.gguf`** | MoE (`30B` / **`3.0B`**) | `12.84 GiB` | `16,384` *(conditional)* | Pending (estimate `6–11`) | Tool-use MoE. Restage as `UD-IQ3_XXS` if onboarding shows that it does not fit. |
 | **`Devstral-Small-2-24B-Instruct-2512-IQ4_XS.gguf`** | Dense (`24B`) | `11.90 GiB` | `16,384` *(conditional)* | Pending (estimate `2–4`) | Dense control: tests whether accuracy makes up for speed on overnight work. |
 | **`qwen2.5-coder-0.5b-instruct-q8_0.gguf`** | Dense draft (`0.5B`) | `0.63 GiB` | *(unused / reserved)* | Pending | None of the non-conditional targets in this matrix share Qwen2.5's vocabulary; kept unused unless a vocabulary-compatible Qwen2.5 target is staged. |
 
