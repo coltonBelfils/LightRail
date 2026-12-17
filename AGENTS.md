@@ -15,6 +15,7 @@ make vet
 - `go.mod` pins the Go toolchain, and an older `go` command downloads it by itself.
 - `make test` uses the race detector, except on kernels with 16K pages (Raspberry Pi 5), where it cannot run. A pass there says nothing about data races.
 - Tests that need the model, cgroups or the sandbox carry the build tag `host` and count only when they ran on `lenovo-llm`.
+- Plain `go build` and `go test` need `-tags sqlite_fts5` for anything that imports `internal/store`; `make` adds it.
 - A code change ships with its test.
 
 ## Rules that no change may break

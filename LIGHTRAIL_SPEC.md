@@ -1256,7 +1256,7 @@ As of 2026-12-16 the host has `git`, `python3`, `apparmor`, and Ollama, but not 
 
 * **Disable Ollama**: `systemctl disable --now ollama`. If both units are enabled, they conflict at boot and which one starts is not guaranteed. To run an Ollama benchmark, stop `lightraild` first and start it again afterwards. The `gpt-oss:20b` baseline file must be copied into `/var/lib/lightrail/models/`, not read from Ollama's own directory.
 * Create the `lightrail` system user and give it ownership of `/var/lib/lightrail` (initially staged under `admin`).
-* `lightraild` needs CGO for `tree-sitter`. Build it on `lenovo-llm`, or with an x86-64 cross-compiler if building on an ARM machine.
+* `lightraild` needs CGO for `tree-sitter` and SQLite (`mattn/go-sqlite3`, built with `-tags sqlite_fts5`). Build it on `lenovo-llm`, or with an x86-64 cross-compiler if building on an ARM machine.
 * Verify AppArmor + `bwrap --unshare-all` + `lo` (`127.0.0.1`) under user `lightrail` during Layer 2 setup.
 * Languages beyond the built-in grammars require a rebuild. New Tier-2 toolchains do not.
 

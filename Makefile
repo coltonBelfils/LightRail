@@ -9,16 +9,19 @@ else
 RACE ?= -race
 endif
 
+# go-sqlite3 leaves FTS5 out unless this tag asks for it.
+TAGS := -tags sqlite_fts5
+
 .PHONY: build test vet test-host clean
 
 build:
-	go build -o bin/ ./cmd/lightraild ./cmd/lr
+	go build $(TAGS) -o bin/ ./cmd/lightraild ./cmd/lr
 
 test:
-	go test $(RACE) $(PKG)
+	go test $(TAGS) $(RACE) $(PKG)
 
 vet:
-	go vet $(PKG)
+	go vet $(TAGS) $(PKG)
 
 # Runs the tests tagged "host" on lenovo-llm: the ones that need the model,
 # cgroups or the sandbox.
