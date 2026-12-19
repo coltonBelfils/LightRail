@@ -50,7 +50,79 @@ done
 python3 -c 'import venv, ensurepip' 2>/dev/null || die "python3 venv support is missing"
 python3 -m pytest --version >/dev/null 2>&1 || die "pytest not found after install"
 
-# --- Memory pressure (PSI) -------------------------------------------------
+# --- Pinned tools (§12.3) --------------------------------------------------
+# Release builds for x86-64 glibc, each with the SHA-256 that go.dev or the
+# GitHub release lists for it. A download whose checksum differs is refused.
+# To move a pin, change the version and the checksum together.
+GO_VERSION=1.27.5
+GO_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+RUFF_VERSION=0.17.8
+RUFF_SHA256=eb8f0373b712c82e328f85665d1db98ca3442c7e3a7bf6ba64bc9cbaaf94d5d5
+UV_VERSION=0.14.0
+UV_SHA256=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+AST_GREP_VERSION=0.51.4
+AST_GREP_SHA256=d45e3e09868fe7feda84a8d3ea507529c651b5a251e4a39b628a4030180b02e1
+
+[ "$(uname -m)" = x86_64 ] || die "pinned tools are for x86_64, found $(uname -m)"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# fetch URL SHA256 FILE: download URL to $tmp/FILE and check its checksum.
+fetch() {
+    curl -fsSL --retry 3 -o "$tmp/$3" "$1"
+    printf '%s  %s\n' "$2" "$tmp/$3" | sha256sum --check --quiet --strict \
+        || die "checksum mismatch for $1; refusing to install it"
+}
+
+# Go is unpacked whole into /usr/local/go; /usr/local/bin gets links to it.
+if [ "$(/usr/local/go/bin/go env GOVERSION 2>/dev/null)" = "go$GO_VERSION" ]; then
+    log "go $GO_VERSION already installed"
+else
+    log "installing go $GO_VERSION"
+    fetch "https://go.dev/dl/go$GO_VERSION.linux-amd64.tar.gz" "$GO_SHA256" go.tar.gz
+    rm -rf /usr/local/go
+    tar -C /usr/local -xzf "$tmp/go.tar.gz"
+fi
+ln -sfn /usr/local/go/bin/go /usr/local/bin/go
+ln -sfn /usr/local/go/bin/gofmt /usr/local/bin/gofmt
+
+if [ "$(/usr/local/bin/ruff --version 2>/dev/null)" = "ruff $RUFF_VERSION" ]; then
+    log "ruff $RUFF_VERSION already installed"
+else
+    log "installing ruff $RUFF_VERSION"
+    fetch "https://github.com/astral-sh/ruff/releases/download/$RUFF_VERSION/ruff-x86_64-unknown-linux-gnu.tar.gz" \
+        "$RUFF_SHA256" ruff.tar.gz
+    tar -C "$tmp" -xzf "$tmp/ruff.tar.gz"
+    install -o root -g root -m 0755 "$tmp/ruff-x86_64-unknown-linux-gnu/ruff" /usr/local/bin/ruff
+fi
+
+if [ "$(/usr/local/bin/uv --version 2>/dev/null | cut -d' ' -f1-2)" = "uv $UV_VERSION" ]; then
+    log "uv $UV_VERSION already installed"
+else
+    log "installing uv $UV_VERSION"
+    fetch "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz" \
+        "$UV_SHA256" uv.tar.gz
+    tar -C "$tmp" -xzf "$tmp/uv.tar.gz"
+    install -o root -g root -m 0755 "$tmp/uv-x86_64-unknown-linux-gnu/uv" /usr/local/bin/uv
+    install -o root -g root -m 0755 "$tmp/uv-x86_64-unknown-linux-gnu/uvx" /usr/local/bin/uvx
+fi
+
+# The release zip also holds an "sg" copy. It is not installed: Debian's
+# /usr/bin/sg is a login utility, so LightRail always calls ast-grep.
+if [ "$(/usr/local/bin/ast-grep --version 2>/dev/null)" = "ast-grep $AST_GREP_VERSION" ]; then
+    log "ast-grep $AST_GREP_VERSION already installed"
+else
+    log "installing ast-grep $AST_GREP_VERSION"
+    fetch "https://github.com/ast-grep/ast-grep/releases/download/$AST_GREP_VERSION/app-x86_64-unknown-linux-gnu.zip" \
+        "$AST_GREP_SHA256" ast-grep.zip
+    mkdir "$tmp/ast-grep"
+    python3 -m zipfile -e "$tmp/ast-grep.zip" "$tmp/ast-grep"
+    install -o root -g root -m 0755 "$tmp/ast-grep/ast-grep" /usr/local/bin/ast-grep
+fi
+[ ! -e /usr/local/bin/sg ] || die "/usr/local/bin/sg exists and would shadow Debian's /usr/bin/sg"
+
+# --- Memory pressure (PSI)-------------------------------------------------
 # The watchdog reads /proc/pressure/memory (§9.4). Enabling PSI means adding
 # psi=1 to the kernel command line and rebooting, so this only reports.
 if [ -e /proc/pressure/memory ]; then
