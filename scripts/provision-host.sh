@@ -17,12 +17,12 @@ die() { printf '%s\n' "provision-host: $*" >&2; exit 1; }
 
 # --- Debian packages -------------------------------------------------------
 # bubblewrap 0.11+ for --overlay; gcc and libc6-dev for go test -race and CGO;
-# cmake and g++ to build the pinned llama-server.
+# cmake, g++ and make to build the pinned llama-server.
 PACKAGES=(
     bubblewrap slirp4netns ripgrep
     python3-venv python3-pytest
     gcc libc6-dev
-    cmake g++
+    cmake g++ make
 )
 
 missing=()
@@ -44,7 +44,7 @@ bwrap_version=$(dpkg-query -W -f='${Version}' bubblewrap)
 dpkg --compare-versions "$bwrap_version" ge 0.11 \
     || die "bubblewrap $bwrap_version is older than 0.11, which --overlay needs"
 
-for cmd in bwrap slirp4netns rg gcc g++ cmake; do
+for cmd in bwrap slirp4netns rg gcc g++ cmake make; do
     command -v "$cmd" >/dev/null || die "$cmd not found after install"
 done
 python3 -c 'import venv, ensurepip' 2>/dev/null || die "python3 venv support is missing"
