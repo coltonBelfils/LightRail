@@ -23,15 +23,14 @@
 // Long-context mode: -context takes files (globs allowed, repeatable) and
 // sends them in parts of -chunk-bytes, one per turn, asking for a free-text
 // review without the action grammar, until the next turn would not fit in
-// -ctx. Each turn logs MemAvailable and the CPU package temperature. For
-// example, Qwen3-Coder Q3_K_XL with the LTRL-243 settings:
+// -ctx. Each turn logs MemAvailable and the CPU package temperature:
 //
-//	go run ./spike/harness -model qwen3-coder -out ~/spike/logs -threads 8 \
-//	  -model-file ~/bench-models/Qwen3-Coder-30B-A3B-Instruct-UD-Q3_K_XL.gguf \
-//	  -server-arg=-ub -server-arg=256 -server-arg=-ctv -server-arg=q4_0 \
-//	  -context 'internal/*/*.go'
+//	go run ./spike/harness -model qwen3-coder -out ~/spike/logs -context 'internal/*/*.go'
 //
-// Later -server-arg flags override the §4.1 ones (llama-server keeps the last).
+// A profile's cache settings replace §4.1's (qwen3-coder: flash attention
+// off, f16 V cache, -ub 128), and -fa, -ctk, -ctv and -ub override the
+// profile. Each flag is passed once: llama-server deprecates repeats. For
+// example, LTRL-245's other run: -fa on -ctv q4_0 -ub 256.
 package main
 
 import (
@@ -72,10 +71,14 @@ func run() error {
 	o := ServerOptions{}
 	flag.IntVar(&o.Port, "port", 8081, "llama-server port")
 	flag.IntVar(&o.Ctx, "ctx", 16384, "context size")
-	flag.IntVar(&o.Threads, "threads", 4, "generation threads (-t)")
+	flag.IntVar(&o.Threads, "threads", 8, "generation threads (-t); 8 measured faster than 4 (§4.1)")
 	flag.IntVar(&o.ThreadsBatch, "threads-batch", 8, "prefill threads (-tb)")
 	think := flag.Int("think", 250, "MaxThinkTokens (ACT phase: 250)")
 	action := flag.Int("action", 512, "MaxActionTokens")
+	flag.StringVar(&o.Cache.FlashAttn, "fa", "", "override the profile's --flash-attn (on, off)")
+	flag.StringVar(&o.Cache.TypeK, "ctk", "", "override the profile's --cache-type-k")
+	flag.StringVar(&o.Cache.TypeV, "ctv", "", "override the profile's --cache-type-v")
+	flag.IntVar(&o.Cache.UBatch, "ub", 0, "override the profile's -ub")
 	flag.Func("server-arg", "extra llama-server flag, repeatable (e.g. -server-arg=--swa-full)", func(v string) error {
 		o.Extra = append(o.Extra, v)
 		return nil
@@ -100,6 +103,7 @@ func run() error {
 		flag.Usage()
 		return fmt.Errorf("need -model (%s), -out and 1 <= -turns <= %d", strings.Join(names, ", "), len(msgs))
 	}
+	o.Cache = p.Cache.override(o.Cache)
 	if *modelFile != "" {
 		p.File = *modelFile
 	} else {

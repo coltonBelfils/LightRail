@@ -23,6 +23,8 @@ type Profile struct {
 	Trigger   string
 	Preserved []string
 	Sampling  map[string]any
+	// Cache overrides ServerOptions' cache settings when set.
+	Cache CacheSettings
 }
 
 var profiles = map[string]Profile{
@@ -31,6 +33,9 @@ var profiles = map[string]Profile{
 		Family: "chatml",
 		// Qwen's recommended sampling for Qwen3-Coder.
 		Sampling: map[string]any{"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repeat_penalty": 1.05},
+		// The primary's settings (§4.1 item 1): flash attention is slow on
+		// this CPU, and with it off the V cache must be f16.
+		Cache: CacheSettings{FlashAttn: "off", TypeK: "q8_0", TypeV: "f16", UBatch: 128},
 	},
 	"gpt-oss": {
 		File:      "gpt-oss-20b-mxfp4.gguf",

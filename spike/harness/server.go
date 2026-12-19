@@ -17,10 +17,49 @@ const (
 	kvSlotsDir  = "/var/lib/lightrail/kv_slots"
 )
 
+// CacheSettings are a model profile's KV cache flags (§4.1 item 1).
+type CacheSettings struct {
+	FlashAttn    string // on or off
+	TypeK, TypeV string // --cache-type-k, --cache-type-v
+	UBatch       int    // -ub; 0 leaves llama-server's default
+}
+
 // ServerOptions are the per-run llama-server settings; the rest are §4.1's.
 type ServerOptions struct {
 	Port, Ctx, Threads, ThreadsBatch int
-	Extra                            []string // e.g. --swa-full
+	Cache                            CacheSettings // empty fields: §4.1's q8_0 and on
+	Extra                            []string      // e.g. --swa-full; never a flag set above
+}
+
+// override returns c with the fields set in o replacing its own.
+func (c CacheSettings) override(o CacheSettings) CacheSettings {
+	if o.FlashAttn != "" {
+		c.FlashAttn = o.FlashAttn
+	}
+	if o.TypeK != "" {
+		c.TypeK = o.TypeK
+	}
+	if o.TypeV != "" {
+		c.TypeV = o.TypeV
+	}
+	if o.UBatch > 0 {
+		c.UBatch = o.UBatch
+	}
+	return c
+}
+
+// withDefaults fills the fields a profile left empty.
+func (c CacheSettings) withDefaults() CacheSettings {
+	if c.FlashAttn == "" {
+		c.FlashAttn = "on"
+	}
+	if c.TypeK == "" {
+		c.TypeK = "q8_0"
+	}
+	if c.TypeV == "" {
+		c.TypeV = "q8_0"
+	}
+	return c
 }
 
 // Server is a llama-server process started with the §4.1 flags.
@@ -37,17 +76,21 @@ func NewServer(modelPath, logPath string, o ServerOptions) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	c := o.Cache.withDefaults()
 	args := []string{
 		"--host", "127.0.0.1", "--port", strconv.Itoa(o.Port),
 		"-m", modelPath, "-c", strconv.Itoa(o.Ctx),
 		"-t", strconv.Itoa(o.Threads), "-tb", strconv.Itoa(o.ThreadsBatch),
 		"--parallel", "1",
 		"--load-mode", "none",
-		"--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--flash-attn", "on",
+		"--cache-type-k", c.TypeK, "--cache-type-v", c.TypeV, "--flash-attn", c.FlashAttn,
 		"--cache-ram", "0",
 		"--ctx-checkpoints", "2",
 		"--slot-save-path", kvSlotsDir,
 		"--spec-type", "none",
+	}
+	if c.UBatch > 0 {
+		args = append(args, "-ub", strconv.Itoa(c.UBatch))
 	}
 	return &Server{
 		URL:  fmt.Sprintf("http://127.0.0.1:%d", o.Port),

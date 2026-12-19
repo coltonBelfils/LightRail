@@ -172,3 +172,42 @@ func TestGrammarRoot(t *testing.T) {
 		t.Errorf("qwen3-coder grammar starts %q", g[:40])
 	}
 }
+
+func TestServerFlagsComeOnceFromTheProfile(t *testing.T) {
+	args := func(c CacheSettings) []string {
+		s, err := NewServer("/m.gguf", t.TempDir()+"/server.log", ServerOptions{Port: 8081, Ctx: 16384, Threads: 8, ThreadsBatch: 8, Cache: c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.log.Close()
+		return s.args
+	}
+	value := func(args []string, flag string) string {
+		n, v := 0, ""
+		for i, a := range args {
+			if a == flag && i+1 < len(args) {
+				n, v = n+1, args[i+1]
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s appears %d times in %q", flag, n, args)
+		}
+		return v
+	}
+	q := args(profiles["qwen3-coder"].Cache)
+	for flag, want := range map[string]string{"--flash-attn": "off", "--cache-type-k": "q8_0", "--cache-type-v": "f16", "-ub": "128"} {
+		if got := value(q, flag); got != want {
+			t.Errorf("qwen3-coder %s = %q, want %q", flag, got, want)
+		}
+	}
+	// Command-line overrides win, and only the fields they set.
+	o := args(profiles["qwen3-coder"].Cache.override(CacheSettings{FlashAttn: "on", TypeV: "q4_0"}))
+	if value(o, "--flash-attn") != "on" || value(o, "--cache-type-v") != "q4_0" || value(o, "-ub") != "128" {
+		t.Errorf("overridden args %q", o)
+	}
+	// gpt-oss keeps §4.1's defaults and llama-server's -ub.
+	g := args(profiles["gpt-oss"].Cache)
+	if value(g, "--flash-attn") != "on" || value(g, "--cache-type-v") != "q8_0" || slices.Contains(g, "-ub") {
+		t.Errorf("gpt-oss args %q", g)
+	}
+}
