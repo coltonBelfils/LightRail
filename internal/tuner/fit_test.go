@@ -107,14 +107,24 @@ func published(t *testing.T) map[string]*Model {
 		"`Devstral-Small-2-24B` `IQ4_XS`": model(t, 12780424352, "mistral3", map[string]any{
 			"block_count": 40, "embedding_length": 5120, "attention.head_count": 32, "attention.head_count_kv": 8,
 			"attention.key_length": 128, "attention.value_length": 128}),
-		"`Qwen3-Coder-30B` `UD-Q3_K_XL`": model(t, 13806312608, "qwen3moe", map[string]any{
-			"block_count": 48, "embedding_length": 2048, "attention.head_count": 32, "attention.head_count_kv": 4,
-			"attention.key_length": 128, "attention.value_length": 128}),
-		"`GLM-4.7-Flash` `UD-Q3_K_XL`": model(t, 13782004064, "deepseek2", map[string]any{
-			"block_count": 47, "embedding_length": 2048, "attention.head_count": 20, "attention.head_count_kv": 1,
-			"attention.kv_lora_rank": 512, "attention.key_length": 576, "attention.value_length": 512,
-			"attention.key_length_mla": 256, "attention.value_length_mla": 256}),
+		"`Qwen3-Coder-30B` `UD-IQ3_XXS`": qwen3Coder(t, 12848766112),
+		"`GLM-4.7-Flash` `UD-Q3_K_XL`":   glm47Flash(t, 13782004064),
+		"`GLM-4.7-Flash` `UD-IQ3_XXS`":   glm47Flash(t, 12907368800),
 	}
+}
+
+// The same models in two quantizations differ only in file size.
+func qwen3Coder(t *testing.T, size int64) *Model {
+	return model(t, size, "qwen3moe", map[string]any{
+		"block_count": 48, "embedding_length": 2048, "attention.head_count": 32, "attention.head_count_kv": 4,
+		"attention.key_length": 128, "attention.value_length": 128})
+}
+
+func glm47Flash(t *testing.T, size int64) *Model {
+	return model(t, size, "deepseek2", map[string]any{
+		"block_count": 47, "embedding_length": 2048, "attention.head_count": 20, "attention.head_count_kv": 1,
+		"attention.kv_lora_rank": 512, "attention.key_length": 576, "attention.value_length": 512,
+		"attention.key_length_mla": 256, "attention.value_length_mla": 256})
 }
 
 func gemma(t *testing.T) *Model {
