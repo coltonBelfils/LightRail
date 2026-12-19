@@ -97,4 +97,19 @@ find /var/lib/lightrail/models -maxdepth 1 -type f ! -user lightrail \
 # Configuration is read by lightrail but changed only by root.
 install -d -o root -g lightrail -m 0750 /etc/lightrail
 
+# --- Ollama off (§12.3) ----------------------------------------------------
+# lightraild runs its own llama-server, and only one model fits in RAM. Ollama
+# stays installed (its models are copied into /var/lib/lightrail/models), but
+# it must not start at boot. For an Ollama benchmark, stop lightraild first.
+if systemctl cat ollama.service >/dev/null 2>&1; then
+    if systemctl is-enabled --quiet ollama.service || systemctl is-active --quiet ollama.service; then
+        log "disabling and stopping ollama"
+        systemctl disable --now ollama.service
+    else
+        log "ollama already disabled and stopped"
+    fi
+else
+    log "ollama is not installed"
+fi
+
 log "done"
