@@ -59,4 +59,42 @@ else
     die "/proc/pressure/memory is missing: add psi=1 to /etc/kernel/cmdline and reboot (ask the user first)"
 fi
 
+# --- lightrail user and directories (§12.1) --------------------------------
+# lightraild and its sandboxes run as lightrail, which has no sudo. An existing
+# account is kept as it is: on lenovo-llm it is also the SSH login used to
+# test host features from music-pi.
+if id lightrail >/dev/null 2>&1; then
+    log "user lightrail exists"
+else
+    log "creating system user lightrail"
+    useradd --system --user-group --home-dir /var/lib/lightrail --no-create-home \
+        --shell /usr/sbin/nologin lightrail
+fi
+for group in sudo adm disk docker lxd; do
+    if id -nG lightrail | tr ' ' '\n' | grep -qx "$group"; then
+        die "lightrail is in the privileged group $group"
+    fi
+done
+
+# Owned by lightrail. Ownership is set per directory, and for models/ on its
+# files too, so model files staged by admin are kept, not moved.
+for dir in \
+    /var/lib/lightrail \
+    /var/lib/lightrail/models \
+    /var/lib/lightrail/kv_slots \
+    /var/lib/lightrail/bank \
+    /var/lib/lightrail/bank/packages \
+    /var/lib/lightrail/mirrors \
+    /var/lib/lightrail/cas \
+    /var/lib/lightrail/runs \
+    /var/cache/lightrail
+do
+    install -d -o lightrail -g lightrail -m 0750 "$dir"
+done
+find /var/lib/lightrail/models -maxdepth 1 -type f ! -user lightrail \
+    -exec chown lightrail:lightrail {} + -exec chmod 0640 {} +
+
+# Configuration is read by lightrail but changed only by root.
+install -d -o root -g lightrail -m 0750 /etc/lightrail
+
 log "done"
