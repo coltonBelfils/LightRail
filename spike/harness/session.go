@@ -87,6 +87,11 @@ func grammarFor(p Profile) string {
 // Session is an append-only token-ID conversation with one model: each
 // request's prompt is the previous one plus new IDs at the end.
 type Session struct {
+	// System is the system or developer text; NewSession sets systemText.
+	System string
+	// Free drops the JSON action grammar, for free-text replies (-context).
+	Free bool
+
 	client   *Client
 	profile  Profile
 	chunkLog io.Writer // gets {"turn": n, "chunk": {...}} lines; may be nil
@@ -96,7 +101,7 @@ type Session struct {
 }
 
 func NewSession(ctx context.Context, client *Client, p Profile, chunkLog io.Writer) (*Session, error) {
-	s := &Session{client: client, profile: p, chunkLog: chunkLog, eog: map[int]bool{}}
+	s := &Session{System: systemText, client: client, profile: p, chunkLog: chunkLog, eog: map[int]bool{}}
 	eog := []string{"<|im_end|>"}
 	if p.Family == "harmony" {
 		eog = []string{"<|return|>", "<|call|>"}
@@ -112,6 +117,9 @@ func NewSession(ctx context.Context, client *Client, p Profile, chunkLog io.Writ
 	}
 	return s, nil
 }
+
+// Len is the number of tokens in the conversation so far.
+func (s *Session) Len() int { return len(s.tokens) }
 
 // trusted appends delimiters, tokenized with special tokens parsed.
 func (s *Session) trusted(ctx context.Context, text string) error { return s.append(ctx, text, true) }
@@ -149,11 +157,11 @@ func (s *Session) OpenConversation(ctx context.Context) error {
 			u("You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\n\nReasoning: low\n\n"),
 			t("# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|>"),
 			t("<|start|>developer<|message|>"),
-			u("# Instructions\n\n"+systemText),
+			u("# Instructions\n\n"+s.System),
 			t("<|end|>"),
 		)
 	}
-	return steps(t("<|im_start|>system\n"), u(systemText), t("<|im_end|>\n"))
+	return steps(t("<|im_start|>system\n"), u(s.System), t("<|im_end|>\n"))
 }
 
 func (s *Session) AddUser(ctx context.Context, text string) error {
@@ -188,8 +196,10 @@ func (s *Session) requestBody(ctx context.Context, think, action int) (map[strin
 		"cache_prompt":    true,
 		"return_tokens":   true,
 		"return_progress": true,
-		"grammar":         grammarFor(p),
-		"grammar_lazy":    p.Thinking,
+	}
+	if !s.Free {
+		body["grammar"] = grammarFor(p)
+		body["grammar_lazy"] = p.Thinking
 	}
 	maps.Copy(body, p.Sampling)
 	nPredict := action
@@ -199,8 +209,10 @@ func (s *Session) requestBody(ctx context.Context, think, action int) (map[strin
 			return nil, err
 		}
 		nPredict += think + len(forced)
-		body["grammar_triggers"] = []map[string]any{{"type": 1, "value": p.Trigger}}
-		body["preserved_tokens"] = p.Preserved
+		if !s.Free {
+			body["grammar_triggers"] = []map[string]any{{"type": 1, "value": p.Trigger}}
+			body["preserved_tokens"] = p.Preserved
+		}
 		body["reasoning_budget_tokens"] = think
 		body["reasoning_budget_start_tag"] = p.StartTag
 		body["reasoning_budget_end_tags"] = p.EndTags
@@ -212,27 +224,28 @@ func (s *Session) requestBody(ctx context.Context, think, action int) (map[strin
 
 // Turn is one line of the turns log.
 type Turn struct {
-	Turn               int     `json:"turn"`
-	PromptLen          int     `json:"prompt_len"`
-	NewTokens          int     `json:"new_tokens"` // appended since the last request, previous output included
-	PromptN            int     `json:"prompt_n"`
-	CacheN             int     `json:"cache_n"`
-	ReuseOK            bool    `json:"reuse_ok"` // prompt_n <= new_tokens + 32 (§13 item 0.1)
-	PredictedN         int     `json:"predicted_n"`
-	TokensPredicted    int     `json:"tokens_predicted"`
-	NTokens            int     `json:"n_tokens"`
-	EOGStripped        bool    `json:"eog_stripped"`
-	Gaps               []Gap   `json:"gaps"`
-	StopType           string  `json:"stop_type"`
-	Truncated          bool    `json:"truncated"`
-	PromptMS           float64 `json:"prompt_ms"`
-	PredictedMS        float64 `json:"predicted_ms"`
-	PromptPerSecond    float64 `json:"prompt_per_second"`
-	PredictedPerSecond float64 `json:"predicted_per_second"`
-	WallS              float64 `json:"wall_s"`
-	Chunks             int     `json:"chunks"`
-	Tokens             []int   `json:"tokens"`
-	Text               string  `json:"text"`
+	Turn               int        `json:"turn"`
+	PromptLen          int        `json:"prompt_len"`
+	NewTokens          int        `json:"new_tokens"` // appended since the last request, previous output included
+	PromptN            int        `json:"prompt_n"`
+	CacheN             int        `json:"cache_n"`
+	ReuseOK            bool       `json:"reuse_ok"` // prompt_n <= new_tokens + 32 (§13 item 0.1)
+	PredictedN         int        `json:"predicted_n"`
+	TokensPredicted    int        `json:"tokens_predicted"`
+	NTokens            int        `json:"n_tokens"`
+	EOGStripped        bool       `json:"eog_stripped"`
+	Gaps               []Gap      `json:"gaps"`
+	StopType           string     `json:"stop_type"`
+	Truncated          bool       `json:"truncated"`
+	PromptMS           float64    `json:"prompt_ms"`
+	PredictedMS        float64    `json:"predicted_ms"`
+	PromptPerSecond    float64    `json:"prompt_per_second"`
+	PredictedPerSecond float64    `json:"predicted_per_second"`
+	WallS              float64    `json:"wall_s"`
+	Host               *HostStats `json:"host,omitempty"` // set by main after the turn
+	Chunks             int        `json:"chunks"`
+	Tokens             []int      `json:"tokens"`
+	Text               string     `json:"text"`
 }
 
 // Generate sends the prompt so far and appends the model's output to it.

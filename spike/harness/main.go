@@ -19,6 +19,19 @@
 //	<model>-<stamp>.turns.jsonl   one line per turn
 //	<model>-<stamp>.chunks.jsonl  every raw stream chunk, with its turn
 //	<model>-<stamp>.server.log    llama-server output
+//
+// Long-context mode: -context takes files (globs allowed, repeatable) and
+// sends them in parts of -chunk-bytes, one per turn, asking for a free-text
+// review without the action grammar, until the next turn would not fit in
+// -ctx. Each turn logs MemAvailable and the CPU package temperature. For
+// example, Qwen3-Coder Q3_K_XL with the LTRL-243 settings:
+//
+//	go run ./spike/harness -model qwen3-coder -out ~/spike/logs -threads 8 \
+//	  -model-file ~/bench-models/Qwen3-Coder-30B-A3B-Instruct-UD-Q3_K_XL.gguf \
+//	  -server-arg=-ub -server-arg=256 -server-arg=-ctv -server-arg=q4_0 \
+//	  -context 'internal/*/*.go'
+//
+// Later -server-arg flags override the §4.1 ones (llama-server keeps the last).
 package main
 
 import (
@@ -48,7 +61,14 @@ func run() error {
 	model := flag.String("model", "", "model profile: "+strings.Join(names, ", "))
 	out := flag.String("out", "", "directory for the logs")
 	url := flag.String("url", "", "use a running llama-server instead of starting one")
-	turns := flag.Int("turns", len(userTurns), "number of turns (at most 10)")
+	turns := flag.Int("turns", 0, "number of turns (default: all)")
+	modelFile := flag.String("model-file", "", "GGUF path instead of the profile's file in "+modelsDir)
+	var contextFiles []string
+	flag.Func("context", "long-context mode: files to review, globs allowed, repeatable", func(v string) error {
+		contextFiles = append(contextFiles, v)
+		return nil
+	})
+	chunkBytes := flag.Int("chunk-bytes", 5000, "long-context mode: bytes of file per turn (about 1,400 tokens)")
 	o := ServerOptions{}
 	flag.IntVar(&o.Port, "port", 8081, "llama-server port")
 	flag.IntVar(&o.Ctx, "ctx", 16384, "context size")
@@ -63,9 +83,27 @@ func run() error {
 	flag.Parse()
 
 	p, ok := profiles[*model]
-	if !ok || *out == "" || *turns < 1 || *turns > len(userTurns) {
+	msgs := userTurns
+	if len(contextFiles) > 0 {
+		paths, err := expandPaths(contextFiles)
+		if err != nil {
+			return err
+		}
+		if msgs, err = contextTurns(paths, *chunkBytes); err != nil {
+			return err
+		}
+	}
+	if *turns == 0 {
+		*turns = len(msgs)
+	}
+	if !ok || *out == "" || *turns < 1 || *turns > len(msgs) {
 		flag.Usage()
-		return fmt.Errorf("need -model (%s), -out and 1 <= -turns <= %d", strings.Join(names, ", "), len(userTurns))
+		return fmt.Errorf("need -model (%s), -out and 1 <= -turns <= %d", strings.Join(names, ", "), len(msgs))
+	}
+	if *modelFile != "" {
+		p.File = *modelFile
+	} else {
+		p.File = filepath.Join(modelsDir, p.File)
 	}
 	if err := os.MkdirAll(*out, 0o750); err != nil {
 		return err
@@ -76,7 +114,7 @@ func run() error {
 	defer stop()
 	client := &Client{URL: *url, HTTP: &http.Client{Timeout: 30 * time.Minute}}
 	if *url == "" {
-		srv, err := NewServer(filepath.Join(modelsDir, p.File), stem+".server.log", o)
+		srv, err := NewServer(p.File, stem+".server.log", o)
 		if err != nil {
 			return err
 		}
@@ -105,16 +143,32 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	long := len(contextFiles) > 0
+	if long {
+		s.System, s.Free = reviewSystemText, true
+	}
 	if err := s.OpenConversation(ctx); err != nil {
 		return err
 	}
-	for i, msg := range userTurns[:*turns] {
+	for i, msg := range msgs[:*turns] {
 		if err := s.AddUser(ctx, msg); err != nil {
 			return err
+		}
+		if long && s.Len()+*think+*action > o.Ctx {
+			fmt.Printf("stopping before turn %d: %d prompt tokens + %d to generate would pass -ctx %d\n",
+				i+1, s.Len(), *think+*action, o.Ctx)
+			break
 		}
 		t, err := s.Generate(ctx, i+1, *think, *action)
 		if err != nil {
 			return fmt.Errorf("turn %d: %w", i+1, err)
+		}
+		if long {
+			h, err := readHost("/")
+			if err != nil {
+				return err
+			}
+			t.Host = &h
 		}
 		if err := s.CloseAssistant(ctx); err != nil {
 			return err
@@ -130,8 +184,13 @@ func run() error {
 		if r := []rune(tail); len(r) > 80 {
 			tail = string(r[len(r)-80:])
 		}
-		fmt.Printf("turn %2d: new %5d prompt_n %5d cache_n %5d gen %4d stop %s reuse_ok %v %.1f tok/s | %q\n",
-			t.Turn, t.NewTokens, t.PromptN, t.CacheN, t.NTokens, t.StopType, t.ReuseOK, t.PredictedPerSecond, tail)
+		host := ""
+		if t.Host != nil {
+			host = fmt.Sprintf(" avail %d MiB %d C", t.Host.MemAvailableMiB, t.Host.PkgTempC)
+		}
+		fmt.Printf("turn %2d: ctx %5d new %5d prompt_n %5d cache_n %5d gen %4d stop %s reuse_ok %v %.1f/%.1f tok/s%s | %q\n",
+			t.Turn, t.PromptLen, t.NewTokens, t.PromptN, t.CacheN, t.NTokens, t.StopType, t.ReuseOK,
+			t.PromptPerSecond, t.PredictedPerSecond, host, tail)
 	}
 	fmt.Printf("wrote %s.turns.jsonl\n", stem)
 	return nil
