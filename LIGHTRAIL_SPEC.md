@@ -203,33 +203,47 @@ The watchdog limits in §9.4 use the same numbers. With the largest allowed mode
 | Model (staged file) | Left for KV + compute | KV at `16,384` | Result |
 | :--- | ---: | ---: | :--- |
 | `DeepSeek-Coder-V2-Lite` `Q4_K_M` | `3,963 MiB` | `2,295 MiB` | Fits. Conditional at `24,576` (`3,443 MiB`): only `518 MiB` left for compute buffers |
-| `Ling-Coder-lite` `Q4_K_M` | `3,185 MiB` | `476 MiB` | Fits, also at `24,576` (`714 MiB`) |
+| `Ling-Coder-lite` `Q4_K_M` | `3,185 MiB` | `476 MiB` | KV fits, but **the model's trained context is `4,096`** (GGUF `bailingmoe.context_length`), below `min_ctx` |
 | `gemma-4-26B` `UD-IQ4_XS` | `881 MiB` | `~330 MiB` | Conditional. **Never with `--swa-full`**, which needs `1,870 MiB` |
 | `Devstral-Small-2-24B` `IQ4_XS` | `1,659 MiB` | `1,360 MiB` | Conditional: only `299 MiB` left for compute buffers |
-| `Qwen3-Coder-30B` `UD-Q3_K_XL` | `676 MiB` | `816 MiB` | **Cannot fit.** Restage a smaller file |
+| `Qwen3-Coder-30B` `UD-Q3_K_XL` | `676 MiB` | `816 MiB` | **Cannot fit.** Restage a smaller file. Measured on 2026-12-17: it loads at `16,384`, but only `940–977 MiB` stays available with no daemon or sandbox running, below the `1,172 MiB` budget |
 | `GLM-4.7-Flash` `UD-Q3_K_XL` | `697 MiB` | `449 MiB` | Conditional: only `248 MiB` left for compute buffers |
 
 **MLA models depend on the converter.** A `deepseek2` file with the keys `attention.key_length_mla` and `attention.value_length_mla` (GLM) caches only the compressed `K`, `576` values per layer and token. A file without them caches full `K` and `V`: `5,120` values per layer for `DeepSeek-Coder-V2-Lite`, whose published `Q4_K_M` is such a file. The same model converted again with the current converter needs only `258 MiB` at `16,384`.
 
 `lr model onboard` does this arithmetic from the GGUF metadata first and rejects a model that cannot fit without loading it. Smaller files for the last two are the `UD-IQ3_XXS` ones: `11.97 GiB` for Qwen3-Coder (about `772 MiB` left for compute buffers) and `12.02 GiB` for GLM (about `1,088 MiB`). Their lower precision must earn its place in `evals/`.
 
-`DeepSeek-Coder-V2-Lite` and `Ling-Coder-lite` have the widest headroom and are the **primary candidates**. `gpt-oss-coder` is the strongest model measured so far, and is conditional: in Ollama at `16,384` context it left about `1.4 GiB` available, against the `1,172 MiB` this budget expects with `lightraild` also running. Every conditional model stays only if onboarding proves that it fits at `min_ctx` (default `16,384`) with a `768 MiB` test process running at the same time. `--allow-small-ctx` onboards a model below `min_ctx` for evaluation only, and `lr model activate` refuses such a profile.
+`DeepSeek-Coder-V2-Lite` fits at `16,384` and is the **primary candidate**. `Ling-Coder-lite` has the widest headroom, but its trained context is `4,096`, so it can be onboarded only with `--allow-small-ctx`, for evaluation. `gpt-oss-coder` scored highest in the four-model run below, and is conditional. Right after loading in Ollama at `16,384` context it left about `1.4 GiB` available. Over the 8-hour run, though, available memory fell to `99 MiB` and up to `1,094 MiB` went to swap, with no `lightraild` or sandbox running, so as run in Ollama it does not fit the `1,172 MiB` this budget expects. Every conditional model stays only if onboarding proves that it fits at `min_ctx` (default `16,384`) with a `768 MiB` test process running at the same time. `--allow-small-ctx` onboards a model below `min_ctx` for evaluation only, and `lr model activate` refuses such a profile.
 
 The GGUFs below are staged and SHA-256 verified on `lenovo-llm`. The two `gpt-oss` rows use Ollama's blobs, which may not load in upstream `llama-server`; if one does not, stage an upstream-compatible GGUF.
 
 | Staged GGUF File | Architecture (Total / Active) | Disk Size | Target `q8_0` Context | CPU Speed (gen / prefill tok/s) | Role |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`gpt-oss-coder:latest`** *(Ollama blob)* | MoE, `gpt-oss` family | `~13 GB` (`14 GB` loaded) | `16,384` *(conditional)* | **Measured `5.31 / 16.98`** (Ollama, 16,384 ctx) | Best measured quality: `28/30` with its own settings. Needs the think-cap. Uses sliding-window attention. |
+| **`gpt-oss-coder:latest`** *(Ollama blob)* | MoE, `gpt-oss` family | `~13 GB` (`14 GB` loaded) | `16,384` *(conditional)* | **Measured `6.15 / 18.36`** (Ollama, 16,384 ctx, 87 problems). Earlier `5.31 / 16.98` on three tasks | Highest measured quality: `66/87`. Swaps at `16,384` in Ollama (see above). Needs the think-cap. Uses sliding-window attention. |
 | **`gpt-oss:20b`** *(Ollama blob)* | MoE (`20.9B` / **`3.6B`**) | `~13 GB` (`MXFP4`) | `8,192 – 16,384` | **Measured `5.28 / 16.83`** (Ollama, 8,192 ctx, no speculation) | Evaluation baseline. One benchmark task spent all 3,072 output tokens thinking and returned no code. |
-| **`DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf`** | MoE (`15.7B` / **`2.4B`**) | `9.65 GiB` | `16,384`, `24,576` *(conditional)* | Preliminary `11.3 / 26.5` (see below) | Primary candidate. Fewest active parameters. |
-| **`Ling-Coder-lite.i1-Q4_K_M.gguf`** | MoE (`16.8B` / **`2.75B`**) | `10.41 GiB` | `16,384 – 24,576` | Pending (estimate `8–14`) | Primary candidate. Code-specialized MoE with comfortable headroom. |
+| **`DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf`** | MoE (`15.7B` / **`2.4B`**) | `9.65 GiB` | `16,384`, `24,576` *(conditional)* | **Measured `13.29 / 27.57`** (16,384 ctx, `q8_0` KV) | Primary candidate. Fewest active parameters, but the lowest score of the four in the 87-problem run (`55/87`). |
+| **`Ling-Coder-lite.i1-Q4_K_M.gguf`** | MoE (`16.8B` / **`2.75B`**) | `10.41 GiB` | `4,096` *(trained limit, below `min_ctx`)* | **Measured `13.14 / 27.67`** (`f16` KV) | Evaluation only. Tied for second (`63/87`) and the fastest, but its context is too short for agent runs. |
 | **`gemma-4-26B-A4B-it-UD-IQ4_XS.gguf`** | MoE (`26B` / **`4.0B`**) | `12.66 GiB` | `16,384` *(conditional)* | Pending (estimate `5–9`) | Larger general MoE at 4-bit. |
-| **`Qwen3-Coder-30B-A3B-Instruct-UD-Q3_K_XL.gguf`** | MoE (`30.5B` / **`3.3B`**) | `12.86 GiB` | *(staged file cannot fit)* | Pending (estimate `6–11`) | Non-thinking agentic coder. Restage as `UD-IQ3_XXS`. |
+| **`Qwen3-Coder-30B-A3B-Instruct-UD-Q3_K_XL.gguf`** | MoE (`30.5B` / **`3.3B`**) | `12.86 GiB` | *(staged file cannot fit)* | **Measured `9.86 / 23.30`** (staged file, 16,384 ctx, `q8_0` KV, over budget) | Non-thinking agentic coder. Tied for second (`63/87`) with the staged file. Restage as `UD-IQ3_XXS` and measure again. |
 | **`GLM-4.7-Flash-UD-Q3_K_XL.gguf`** | MoE (`30B` / **`3.0B`**) | `12.84 GiB` | `16,384` *(conditional)* | Pending (estimate `6–11`) | Tool-use MoE. Restage as `UD-IQ3_XXS` if onboarding shows that it does not fit. |
 | **`Devstral-Small-2-24B-Instruct-2512-IQ4_XS.gguf`** | Dense (`24B`) | `11.90 GiB` | `16,384` *(conditional)* | Pending (estimate `2–4`) | Dense control: tests whether accuracy makes up for speed on overnight work. |
 | **`qwen2.5-coder-0.5b-instruct-q8_0.gguf`** | Dense draft (`0.5B`) | `0.63 GiB` | *(unused / reserved)* | Pending | None of the non-conditional targets in this matrix share Qwen2.5's vocabulary; kept unused unless a vocabulary-compatible Qwen2.5 target is staged. |
 
-**Benchmark results so far (2026-12-16, three Python tasks, 30 tests):**
+**Four-model benchmark (2026-12-17, 87 Python problems per model):** HumanEval+ (30), MBPP+ (30), LiveCodeBench v6 (24: 6 easy, 10 medium, 8 hard) and three original tasks (10 tests each). Each model used its publisher's sampling settings (seed `1`) and had at most `8,192` output tokens and `35` minutes per problem. Answers were graded in a sandbox on the Pi.
+
+| Model | Backend and settings | Total | HumanEval+ | MBPP+ | LiveCodeBench easy / medium / hard | Original 3 (tests) | Gen / prefill tok/s (median) | Run time | Lowest available RAM |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `gpt-oss-coder:latest` | Ollama, its own Modelfile, `16,384` ctx | **`66/87`** | `25/30` | **`25/30`** | **`6/6` · `6/10` · `2/8`** | `2/3` (`28/30`) | `6.15 / 18.36` | `7.9 h` | `99 MiB`, `1,094 MiB` swapped |
+| `Qwen3-Coder-30B` `UD-Q3_K_XL` | llama-server, `16,384` ctx, `q8_0` KV | `63/87` | **`28/30`** | `23/30` | `6/6` · `3/10` · `1/8` | `2/3` (**`29/30`**) | `9.86 / 23.30` | `3.8 h` | `940 MiB` |
+| `Ling-Coder-lite` `Q4_K_M` | llama-server, `4,096` effective ctx, `f16` KV, greedy | `63/87` | `27/30` | **`25/30`** | `5/6` · `3/10` · `1/8` | `2/3` (`24/30`) | `13.14 / 27.67` | **`0.75 h`** | `3,443 MiB` |
+| `DeepSeek-Coder-V2-Lite` `Q4_K_M` | llama-server, `16,384` ctx, `q8_0` KV | `55/87` | `24/30` | `22/30` | `5/6` · `3/10` · `1/8` | `0/3` (`19/30`) | **`13.29 / 27.57`** | `0.9 h` | `2,793 MiB` |
+
+- `gpt-oss-coder`'s lead comes from the harder LiveCodeBench problems: `8` medium and hard solved, against `4` for each of the others. On HumanEval+ and MBPP+ it is no better.
+- Seven `gpt-oss-coder` problems (two medium, five hard) used all `8,192` output tokens, taking about `31` minutes each. None of them passed. Its median answer included `1,452` characters of thinking. The other three models do not think.
+- No model passed the original `config_parser` task. `Ling-Coder-lite`'s prompts stayed under `1,600` tokens, so its `4,096` limit did not affect this run.
+- The CPU package peaked at `77 °C`.
+
+**Earlier results (2026-12-16, three Python tasks, 30 tests):**
 
 | Model | Settings | Passed | Gen / prefill tok/s |
 | :--- | :--- | ---: | ---: |
@@ -241,7 +255,7 @@ The GGUFs below are staged and SHA-256 verified on `lenovo-llm`. The two `gpt-os
 
 The two `gpt-oss-coder` rows differ mainly in one task, which ran out of output tokens while thinking under the cap and scored `0/10`, then scored `8/10` without it. Output limits therefore change the ranking, and models must be compared under LightRail's own budgets (§4.4).
 
-Three tasks are far too few to choose a default model. None of these runs used the pinned `llama-server`, and they were not heat-soaked as §4.3 requires. The other staged GGUFs were still being benchmarked when this version was written. Estimates are unverified and are replaced as results arrive. No budget may be derived from an estimate or a preliminary result.
+Neither run is enough to choose a default model; that waits for `lr model eval` on the starter set (§13). Each problem was run once, with one seed. The llama-server rows used the binary bundled with Ollama, not the pinned build, and neither run followed the §4.3 onboarding procedure. A first `llama-server` run on 2026-12-16 also covered `gemma-4-26B`, `GLM-4.7-Flash` and `Devstral-Small-2-24B`, but its results were lost, so their rows above stay pending. Estimates are unverified and are replaced as results arrive. No budget may be derived from an estimate or a preliminary result.
 
 ### 4.3 Automated Hardware & Model Onboarding (`lr model onboard` / `lr model tune` / `lr model eval`)
 1. **RAM Fit Probe**: First applies the KV arithmetic in §4.2 and rejects a model that cannot fit. Then loads the model at the candidate `ctx` (verifying `q8_0` KV + `--flash-attn on`, falling back to `f16` KV, or to `f16` KV with `--flash-attn off`, if required by architecture, and enabling `--swa-full` if an SWA model needs it to pass Zone 1 KV restore without re-prefill), fills the context, then runs a standalone `768 MiB` memory-touching helper process inside the `sandbox/` cgroup (cgroups are built in Layer 1; no Layer 2 workspace/bwrap dependency). Because the host has swap for `system.slice` daemons outside `lightrail.slice` (a `4 GiB` `/swapfile` at install; `15 GiB` in total in the 2026-12-16 benchmark logs) while `lightraild.service` sets `MemorySwapMax=0`, the probe checks **cgroup-scoped** metrics on `lightraild.service` and `llama/` (`memory.swap.current == 0`, no sustained `pgmajfault` growth in `llama/memory.stat`, `memory.events` `oom == 0` / `oom_kill == 0`, and PSI `full avg10 < 10`) plus host `MemAvailable >= mem_crit_mib` while the helper holds its full `768 MiB`, avoiding false rejections from unrelated OS background paging. Steps `ctx` down (`24576 -> 16384`) until it passes or falls below `min_ctx` (default `16,384`), at which point the model is rejected. Only `--allow-small-ctx` continues to `12288 -> 8192`, and the resulting profile is marked `eval_only`.
