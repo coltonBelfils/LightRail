@@ -13,12 +13,28 @@ const (
 	maxSize = 1 << 24
 )
 
-// KVOptions are the llama-server settings that decide the size of a q8_0 KV
-// cache with one slot.
+// KVOptions are the llama-server settings that decide the size of a KV cache
+// with one slot.
 type KVOptions struct {
 	Ctx     int
-	UBatch  int  // 0 means llama-server's default of 512
-	SWAFull bool // --swa-full
+	UBatch  int    // 0 means llama-server's default of 512
+	SWAFull bool   // --swa-full
+	TypeK   string // --cache-type-k; "" means q8_0
+	TypeV   string // --cache-type-v; "" means q8_0
+}
+
+// cacheBytes is the size of one cached value as a fraction, from ggml's
+// block sizes: q8_0 stores 32 values in 34 bytes, q4_0 32 in 18.
+func cacheBytes(typ string) (num, den uint64, err error) {
+	switch typ {
+	case "", "q8_0":
+		return 34, 32, nil
+	case "f16":
+		return 2, 1, nil
+	case "q4_0":
+		return 18, 32, nil
+	}
+	return 0, 0, fmt.Errorf("unknown cache type %q", typ)
 }
 
 // Fit is the memory budget of one model at one context size.
@@ -47,10 +63,18 @@ func (m *Model) Fit(o KVOptions) (Fit, error) {
 }
 
 // kvBytes follows llama_kv_cache and llama_kv_cache_iswa in the pinned
-// llama.cpp. q8_0 stores 32 values in 34 bytes.
+// llama.cpp, with K and V sized by their own cache types.
 func (m *Model) kvBytes(o KVOptions) (uint64, error) {
 	if o.Ctx <= 0 || o.Ctx > maxSize {
 		return 0, fmt.Errorf("context size %d is out of range", o.Ctx)
+	}
+	kNum, kDen, err := cacheBytes(o.TypeK)
+	if err != nil {
+		return 0, err
+	}
+	vNum, vDen, err := cacheBytes(o.TypeV)
+	if err != nil {
+		return 0, err
 	}
 	if o.UBatch == 0 {
 		o.UBatch = 512
@@ -70,7 +94,7 @@ func (m *Model) kvBytes(o KVOptions) (uint64, error) {
 		if l.sliding {
 			cells = window
 		}
-		total += l.values * cells * 34 / 32
+		total += l.k*cells*kNum/kDen + l.v*cells*vNum/vDen
 	}
 	return total, nil
 }
@@ -78,7 +102,7 @@ func (m *Model) kvBytes(o KVOptions) (uint64, error) {
 func pad256(n uint64) uint64 { return (n + 255) / 256 * 256 }
 
 type layer struct {
-	values  uint64 // cached for each token
+	k, v    uint64 // values cached for each token
 	sliding bool
 }
 
@@ -134,7 +158,7 @@ func (m *Model) layers() ([]layer, error) {
 		if k > maxSize || v > maxSize || kvHeads > maxLayers {
 			return nil, fmt.Errorf("attention sizes of layer %d are out of range", i)
 		}
-		layers[i] = layer{values: (k + v) * kvHeads, sliding: sliding}
+		layers[i] = layer{k: k * kvHeads, v: v * kvHeads, sliding: sliding}
 	}
 	return layers, nil
 }
