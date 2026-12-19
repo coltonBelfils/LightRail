@@ -213,18 +213,18 @@ The watchdog limits in §9.4 use the same numbers. With the largest allowed mode
 
 `lr model onboard` does this arithmetic from the GGUF metadata first and rejects a model that cannot fit without loading it. Smaller files for the last two are the `UD-IQ3_XXS` ones: `11.97 GiB` for Qwen3-Coder (about `772 MiB` left for compute buffers) and `12.02 GiB` for GLM (about `1,088 MiB`). Their lower precision must earn its place in `evals/`.
 
-`DeepSeek-Coder-V2-Lite` fits at `16,384` and is the **primary candidate**. `Ling-Coder-lite` has the widest headroom, but its trained context is `4,096`, so it can be onboarded only with `--allow-small-ctx`, for evaluation. `gpt-oss-coder` scored highest in the four-model run below, and is conditional. Right after loading in Ollama at `16,384` context it left about `1.4 GiB` available. Over the 8-hour run, though, available memory fell to `99 MiB` and up to `1,094 MiB` went to swap, with no `lightraild` or sandbox running, so as run in Ollama it does not fit the `1,172 MiB` this budget expects. Every conditional model stays only if onboarding proves that it fits at `min_ctx` (default `16,384`) with a `768 MiB` test process running at the same time. `--allow-small-ctx` onboards a model below `min_ctx` for evaluation only, and `lr model activate` refuses such a profile.
+**Chosen models (user decision, 2026-12-19):** `Qwen3-Coder-30B` is the **primary** model, as the `UD-IQ3_XXS` file, and `gpt-oss-coder` is the **escalation secondary** (§8.6). Each still has to pass onboarding at `min_ctx` before it can take its role. Whether the secondary may use more memory than this budget is an open decision for the user (LTRL-233). `DeepSeek-Coder-V2-Lite` fits at `16,384` and is the fallback if the primary fails onboarding. `Ling-Coder-lite` has the widest headroom, but its trained context is `4,096`, so it can be onboarded only with `--allow-small-ctx`, for evaluation. `gpt-oss-coder` scored highest in the four-model run below, and is conditional. Right after loading in Ollama at `16,384` context it left about `1.4 GiB` available. Over the 8-hour run, though, available memory fell to `99 MiB` and up to `1,094 MiB` went to swap, with no `lightraild` or sandbox running, so as run in Ollama it does not fit the `1,172 MiB` this budget expects. Every conditional model stays only if onboarding proves that it fits at `min_ctx` (default `16,384`) with a `768 MiB` test process running at the same time. `--allow-small-ctx` onboards a model below `min_ctx` for evaluation only, and `lr model activate` refuses such a profile.
 
 The GGUFs below are staged and SHA-256 verified on `lenovo-llm`. The two `gpt-oss` rows use Ollama's blobs, which may not load in upstream `llama-server`; if one does not, stage an upstream-compatible GGUF.
 
 | Staged GGUF File | Architecture (Total / Active) | Disk Size | Target `q8_0` Context | CPU Speed (gen / prefill tok/s) | Role |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`gpt-oss-coder:latest`** *(Ollama blob)* | MoE, `gpt-oss` family | `~13 GB` (`14 GB` loaded) | `16,384` *(conditional)* | **Measured `6.15 / 18.36`** (Ollama, 16,384 ctx, 87 problems). Earlier `5.31 / 16.98` on three tasks | Highest measured quality: `66/87`. Swaps at `16,384` in Ollama (see above). Needs the think-cap. Uses sliding-window attention. |
+| **`gpt-oss-coder:latest`** *(Ollama blob)* | MoE, `gpt-oss` family | `~13 GB` (`14 GB` loaded) | `16,384` *(conditional)* | **Measured `6.15 / 18.36`** (Ollama, 16,384 ctx, 87 problems). Earlier `5.31 / 16.98` on three tasks | **Escalation secondary** (§8.6). Highest measured quality: `66/87`. Swaps at `16,384` in Ollama (see above). Needs the think-cap. Uses sliding-window attention. |
 | **`gpt-oss:20b`** *(Ollama blob)* | MoE (`20.9B` / **`3.6B`**) | `~13 GB` (`MXFP4`) | `8,192 – 16,384` | **Measured `5.28 / 16.83`** (Ollama, 8,192 ctx, no speculation) | Evaluation baseline. One benchmark task spent all 3,072 output tokens thinking and returned no code. |
-| **`DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf`** | MoE (`15.7B` / **`2.4B`**) | `9.65 GiB` | `16,384`, `24,576` *(conditional)* | **Measured `13.29 / 27.57`** (16,384 ctx, `q8_0` KV) | Primary candidate. Fewest active parameters, but the lowest score of the four in the 87-problem run (`55/87`). |
+| **`DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf`** | MoE (`15.7B` / **`2.4B`**) | `9.65 GiB` | `16,384`, `24,576` *(conditional)* | **Measured `13.29 / 27.57`** (16,384 ctx, `q8_0` KV) | Fallback primary. Fewest active parameters, but the lowest score of the four in the 87-problem run (`55/87`). |
 | **`Ling-Coder-lite.i1-Q4_K_M.gguf`** | MoE (`16.8B` / **`2.75B`**) | `10.41 GiB` | `4,096` *(trained limit, below `min_ctx`)* | **Measured `13.14 / 27.67`** (`f16` KV) | Evaluation only. Tied for second (`63/87`) and the fastest, but its context is too short for agent runs. |
 | **`gemma-4-26B-A4B-it-UD-IQ4_XS.gguf`** | MoE (`26B` / **`4.0B`**) | `12.66 GiB` | `16,384` *(conditional)* | Pending (estimate `5–9`) | Larger general MoE at 4-bit. |
-| **`Qwen3-Coder-30B-A3B-Instruct-UD-Q3_K_XL.gguf`** | MoE (`30.5B` / **`3.3B`**) | `12.86 GiB` | *(staged file cannot fit)* | **Measured `9.86 / 23.30`** (staged file, 16,384 ctx, `q8_0` KV, over budget) | Non-thinking agentic coder. Tied for second (`63/87`) with the staged file. Restage as `UD-IQ3_XXS` and measure again. |
+| **`Qwen3-Coder-30B-A3B-Instruct-UD-Q3_K_XL.gguf`** | MoE (`30.5B` / **`3.3B`**) | `12.86 GiB` | *(staged file cannot fit)* | **Measured `9.86 / 23.30`** (staged file, 16,384 ctx, `q8_0` KV, over budget) | **Primary**, once restaged as `UD-IQ3_XXS` and measured again. Non-thinking agentic coder. Tied for second (`63/87`) with the staged file. |
 | **`GLM-4.7-Flash-UD-Q3_K_XL.gguf`** | MoE (`30B` / **`3.0B`**) | `12.84 GiB` | `16,384` *(conditional)* | Pending (estimate `6–11`) | Tool-use MoE. Restage as `UD-IQ3_XXS` if onboarding shows that it does not fit. |
 | **`Devstral-Small-2-24B-Instruct-2512-IQ4_XS.gguf`** | Dense (`24B`) | `11.90 GiB` | `16,384` *(conditional)* | Pending (estimate `2–4`) | Dense control: tests whether accuracy makes up for speed on overnight work. |
 | **`qwen2.5-coder-0.5b-instruct-q8_0.gguf`** | Dense draft (`0.5B`) | `0.63 GiB` | *(unused / reserved)* | Pending | None of the non-conditional targets in this matrix share Qwen2.5's vocabulary; kept unused unless a vocabulary-compatible Qwen2.5 target is staged. |
@@ -644,7 +644,7 @@ LightRail reports this evidence and stops there; what to accept is the caller's 
 
 `fail_to_pass` supported only by `added` tests is weaker: the model wrote both the code and the test, and a wrong test can agree with wrong code. Treat it, like every other label, as needing review. A caller that wants to accept results without review should supply a failing test up front. Jobs that only add new APIs will otherwise usually report `new_symbol_only`.
 
-`escalated` means LightRail stopped without a verified result. It describes the outcome only: LightRail notifies no one and takes no further action.
+`escalated` means LightRail stopped without a verified result. It describes the outcome only: LightRail notifies no one and takes no further action. Before a run ends this way, it may get one retry on the secondary model (§8.6); `escalated` is reported only after that retry, if any, has also failed.
 
 ### 8.3 Queueing and Steering
 There is one model slot, so exactly one run is active. Every other request takes one of two paths:
@@ -703,6 +703,22 @@ Raw compiler and test outputs regularly exceed 3,000 tokens of noise. `compress.
 * Reports sandbox limits plainly, for example `killed: exceeded 768 MiB` or `timed out after 300 s` (the job's own limit, §9.1), so the model does not treat them as logic errors.
 
 ---
+
+### 8.6 Escalation Retry on the Secondary Model
+One model profile is the **primary** (`is_active`) and at most one is the **secondary** (`is_secondary`, set by `lr model activate --secondary`). The primary runs every request. The secondary is used only for this retry. Only one model fits in RAM, so the two are never loaded together.
+
+**When a run is retried.** A `task` run on the primary that would end `escalated` with one of these reasons gets **one** retry on the secondary: `hypotheses_exhausted`, `verify_attempts_exhausted`, `stuck_in_phase`, `turns_exhausted`, `criteria_unmet`. These are the reasons where another model might succeed. There is no retry for `dependencies_unavailable`, `task_frame_too_large`, `no_change_needed` or `time_exhausted`, nor for `failed`, `canceled`, `chat` or `eval` runs, nor when no secondary is set or `escalation_retry = false` (§12.4).
+
+**How the retry runs.**
+1. The run stays `running`; no interim `escalated` status is stored or reported. LightRail records the primary attempt (reason, best partial manifest, graveyard, counters) in `runs.attempts_json`, emits a `model_switch` event, and sets `runs.attempt = 2`.
+2. The workspace is restored to the primary attempt's **best partial diff** (§5.3), or the baseline if none compiled. Baseline results are kept; ORIENT does not run again.
+3. `llama-server` is restarted with the secondary profile. Its tokenizer differs, so no token array, KV slot or Zone 0 snapshot carries over: the prompt is rebuilt from the task frame (Zone 1), any steering, and a handoff note listing the primary's failed hypotheses and the minimal failing output. The note is untrusted text (`parse_special: false`).
+4. The secondary starts at `PLAN` with fresh `max_turns`, `max_verify_attempts` and `MaxFailedHypotheses` budgets. `max_wall_seconds` is not reset: it covers both attempts, so the caller's time limit holds.
+5. After the run ends, the primary is loaded again before the next queued run starts.
+
+**Result.** If the secondary reaches `done`, the run is `done` and `runs.model_id` names the secondary. If it also escalates, the run is `escalated` with the secondary's reason, and the patch is the better of the two best partial diffs, ranked as in §5.3. The receipt's `attempts` array lists each attempt's `model_id`, outcome, `escalation_reason`, `turns_used` and `verify_attempts`, so the caller can see that a retry happened.
+
+**Crash recovery.** `runs.attempt` is committed before the model switch, so recovery (§8.4) resumes on the right model.
 
 ## 9. Sandbox & Hardware Watchdogs (`internal/sandbox`, `internal/llama`)
 
@@ -810,10 +826,13 @@ CREATE TABLE model_profiles (
     eval_pass_rate      REAL,
     avg_gen_tps         REAL,          -- heat-soaked
     avg_prompt_tps      REAL,          -- heat-soaked
-    is_active           INTEGER NOT NULL DEFAULT 0,
-    tuned_at            TEXT NOT NULL
+    is_active           INTEGER NOT NULL DEFAULT 0, -- the primary model (§8.6)
+    is_secondary        INTEGER NOT NULL DEFAULT 0, -- the escalation secondary (§8.6)
+    tuned_at            TEXT NOT NULL,
+    CHECK (NOT (is_active = 1 AND is_secondary = 1))
 );
 CREATE UNIQUE INDEX model_profiles_single_active ON model_profiles(is_active) WHERE is_active = 1;
+CREATE UNIQUE INDEX model_profiles_single_secondary ON model_profiles(is_secondary) WHERE is_secondary = 1;
 
 CREATE TABLE ast_blobs (
     blake3              TEXT PRIMARY KEY,
@@ -848,7 +867,9 @@ CREATE TABLE runs (
     status                  TEXT NOT NULL CHECK (status IN ('queued','running','paused','done','escalated','failed','canceled')),
     phase                   TEXT NOT NULL CHECK (phase IN ('ORIENT','PLAN','ACT','VERIFY','DECIDE','DIAGNOSE','REVIEW')),
     spec_json               TEXT NOT NULL, -- Full TaskPacket, including amendments
-    model_id                TEXT,          -- set when the run starts
+    model_id                TEXT,          -- set when the run starts; the secondary's ID after a retry (§8.6)
+    attempt                 INTEGER NOT NULL DEFAULT 1, -- 2 during the retry on the secondary
+    attempts_json           TEXT,          -- one entry per finished attempt (§8.6)
     baseline_manifest_hash  TEXT,          -- captured right after staging, before any command runs
     final_manifest_hash     TEXT,          -- baseline, best partial, or final workspace manifest
     turns_used              INTEGER NOT NULL DEFAULT 0,
@@ -1094,10 +1115,10 @@ Add bearer tokens (`auth.mode = "bearer"`) before exposing the port outside the 
 * **Response (`202 Accepted`)**: `{ "run_id": "lr_01J...", "status": "queued", "events_url": "/v1/runs/lr_01J.../events" }`, plus `warnings` (a list of `{code, message}`) when there are any: `budget_may_not_fit` (§4.3) or `task_frame_may_not_fit` (§5.1). A warning never stops the run.
 * **Idempotent submission**: `client_request_id` is an opaque string that LightRail stores and returns but never interprets. It is optional but strongly recommended, because a dropped Wi-Fi response otherwise leads to a duplicate two-hour run. Resending the same ID with the same body returns `200` with the existing `run_id` and its current status. The same ID with a different body returns `409 request_id_conflict`. A deliberate re-run needs a new ID. The MCP tool `lightrail_run_submit` accepts the same field.
 * **Companion Endpoints**:
-  * `GET /v1/runs/{id}` -> Full `RunReceipt` including `status` (`queued` | `running` | `paused` | `done` | `escalated` | `failed` | `canceled`), `resolution_report`, `changed_files`, `unified_diff`, `escalation_reason`, `client_request_id`, and `telemetry` (`model`, `input_tokens`, `cached_tokens`, `output_tokens`, `duration_ms` from `active_ms`, `verify_attempts`, `verify_passed`). Also includes `verification`, `evidence`, `criteria`, `baseline`, `steering`, and `recovery_count` (§8.2–8.4), plus, when they apply: `removed_tests`, `missing_subtests` (§8.2), `out_of_scope_files`, `restored_files` (files the tests changed, §2.3), `regenerated_lock_files` (§9.2), and, for `escalated` runs, `graveyard` and `failure_card` (§5.3). `changed_files` is `{created, modified, deleted}`, each a list of `{path, blake3}`; `evidence` is a list of `{test_id, origin}`, where `origin` is `existing` or `added`. `inline` runs also return `response_text` and `inline_files` (a path-to-content map built from the final manifest).
+  * `GET /v1/runs/{id}` -> Full `RunReceipt` including `status` (`queued` | `running` | `paused` | `done` | `escalated` | `failed` | `canceled`), `resolution_report`, `changed_files`, `unified_diff`, `escalation_reason`, `attempts` (§8.6), `client_request_id`, and `telemetry` (`model`, `input_tokens`, `cached_tokens`, `output_tokens`, `duration_ms` from `active_ms`, `verify_attempts`, `verify_passed`). Also includes `verification`, `evidence`, `criteria`, `baseline`, `steering`, and `recovery_count` (§8.2–8.4), plus, when they apply: `removed_tests`, `missing_subtests` (§8.2), `out_of_scope_files`, `restored_files` (files the tests changed, §2.3), `regenerated_lock_files` (§9.2), and, for `escalated` runs, `graveyard` and `failure_card` (§5.3). `changed_files` is `{created, modified, deleted}`, each a list of `{path, blake3}`; `evidence` is a list of `{test_id, origin}`, where `origin` is `existing` or `added`. `inline` runs also return `response_text` and `inline_files` (a path-to-content map built from the final manifest).
   * `GET /v1/runs/{id}/turns` -> Paginated full turn journal (`run_turns`) + `episodic_attempts` for the dashboard Timeline/Changes views.
   * `GET /v1/runs/{id}/diff` -> Live in-progress unified diff against baseline (`baseline_manifest_hash` vs latest checkpoint) plus latest failure card.
-  * `GET /v1/runs/{id}/events` -> Server-Sent Events (SSE) live stream, resumable with `Last-Event-ID`: `phase_change`, `prefill_progress`, `token`, `think_cap_triggered`, `tool_call`, `tool_result`, `bank_hit`, `verify_result`, `compaction`, `steered`, `recovered`, `warning`, `done`. `done` is sent exactly once, for **every** final status, and carries `status` and `escalation_reason`. `GET /v1/events` streams all runs plus system status.
+  * `GET /v1/runs/{id}/events` -> Server-Sent Events (SSE) live stream, resumable with `Last-Event-ID`: `phase_change`, `prefill_progress`, `token`, `think_cap_triggered`, `tool_call`, `tool_result`, `bank_hit`, `verify_result`, `compaction`, `steered`, `model_switch`, `recovered`, `warning`, `done`. `done` is sent exactly once, for **every** final status, and carries `status` and `escalation_reason`. `GET /v1/events` streams all runs plus system status.
   * `GET /v1/runs/{id}/artifacts` -> Downloads `tar.zst` of modified/created files + `patch.diff`.
   * `POST /v1/runs/{id}/messages` -> Steers the active run, or amends a queued one (§8.3).
   * `POST /v1/runs/{id}/cancel` -> Cleanly aborts active turn/sandbox.
@@ -1133,7 +1154,7 @@ This list is complete for runs. A caller can act on these codes without reading 
 | :--- | :--- | :--- |
 | `done` | Verified result (§8.2) | |
 | `failed` | The source could not be staged, or LightRail itself broke. There is no patch | `fetch_failed`, `invalid_subpath`, `submodules_unsupported`, `lfs_unsupported`, `unsafe_symlink`, `crash_loop`, `client_gone`, `internal_error` |
-| `escalated` | The source was staged, but there is no verified result. Any patch is the best partial attempt | `dependencies_unavailable`, `task_frame_too_large`, `stuck_in_phase`, `hypotheses_exhausted`, `verify_attempts_exhausted`, `turns_exhausted`, `time_exhausted`, `criteria_unmet`, `no_change_needed` |
+| `escalated` | The source was staged, but there is no verified result, including after any retry on the secondary model (§8.6). Any patch is the best partial attempt | `dependencies_unavailable`, `task_frame_too_large`, `stuck_in_phase`, `hypotheses_exhausted`, `verify_attempts_exhausted`, `turns_exhausted`, `time_exhausted`, `criteria_unmet`, `no_change_needed` |
 | `canceled` | Canceled by the caller | |
 
 ### 11.2 Surface 2 — Streamable HTTP MCP Server (`POST /mcp`)
@@ -1296,6 +1317,7 @@ host                = "127.0.0.1"
 port                = 8081
 min_ctx             = 16384
 load_mode           = "none"                      # required by the [watchdog] memory limits (§9.4)
+escalation_retry    = true                        # retry escalated runs once on the secondary model (§8.6)
 
 [queue]
 chat_max_wait_s             = 60
@@ -1346,7 +1368,7 @@ Each layer is tested before the next builds on it.
      3. Does token-ID `/completion` prevent special-token injection (`parse_special: false` on repo code containing `</think>` / `<|end|>`), does `client.go` cleanly filter `tokens: [-1]` progress chunks and trailing EOG tokens, does dropped-token repair rebuild the exact array when the model writes multi-token emoji and CJK characters, does an exhausted `gpt-oss` budget force all the way into the `final` channel, does Harmony trigger cleanly on `<|channel|>final<|message|>` (with `root` consuming the replayed trigger) even when `analysis` is skipped, and does the unarmed-start-tag guard handle missing start tags?
      4. What is peak memory (and cgroup `llama/memory.stat` `pgmajfault` + `memory.swap.current`) with a full context, `--load-mode none`, and a `768 MiB` memory-touching process running, and does `MemAvailable` stay above `300 MiB`?
      5. What are the heat-soaked `tok/s`, with and without each `--spec-type` mode **while phase grammar and reasoning-budget fields are active**?
-   * Include at least one primary candidate (§4.2). `gpt-oss-coder`, if its GGUF loads in the pinned build, covers the Harmony and sliding-window answers and is also a candidate.
+   * Include the primary, `Qwen3-Coder-30B` (`UD-IQ3_XXS`), and the secondary, `gpt-oss-coder` (§4.2). If `gpt-oss-coder`'s GGUF loads in the pinned build, it also covers the Harmony and sliding-window answers.
    * **Exit gate**: if 1, 2, or 3 fails for a model (even with `--swa-full` where applicable), drop that model or revise §5 before building Layer 1.
 1. **Layer 1 — Store, Config, Cgroups & Hardware Supervisor (`internal/store`, `internal/llama`, `internal/tuner`, `internal/sandbox/cgroup.go`, `internal/server/guard.go`)**:
    * `lightrail.slice` + delegated cgroups (`EffectiveMemoryLow > 0` verified on `llama/`) and `CLONE_INTO_CGROUP` spawn. These come first because the RAM fit probe and watchdog read them.
