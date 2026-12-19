@@ -23,10 +23,10 @@ test:
 vet:
 	go vet $(TAGS) $(PKG)
 
-# Runs the tests tagged "host" on lenovo-llm: the ones that need the model,
-# cgroups or the sandbox.
+# Copies the working tree to lenovo-llm, then vets and tests it there with the
+# "host" tag, which adds the tests that need the model, cgroups or the sandbox.
 test-host:
-	@echo "test-host: not set up yet (LTRL-54)" >&2; exit 1
+	PKG='$(PKG)' scripts/host-test.sh
 
 clean:
 	rm -rf bin
