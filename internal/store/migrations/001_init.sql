@@ -5,8 +5,10 @@ CREATE TABLE model_profiles (
     total_params_b      REAL,
     active_params_b     REAL,
     ctx_size            INTEGER NOT NULL,
-    kv_type             TEXT NOT NULL DEFAULT 'q8_0',
-    flash_attn          INTEGER NOT NULL DEFAULT 1,
+    kv_type_k           TEXT NOT NULL DEFAULT 'q8_0', -- --cache-type-k
+    kv_type_v           TEXT NOT NULL DEFAULT 'f16',  -- --cache-type-v; quantized only with flash_attn = 1
+    flash_attn          INTEGER NOT NULL DEFAULT 0,
+    ubatch              INTEGER NOT NULL DEFAULT 512, -- -ub
     swa_full            INTEGER NOT NULL DEFAULT 0, -- 1 when --swa-full is required for KV restore
     eval_only           INTEGER NOT NULL DEFAULT 0, -- 1 when onboarded below min_ctx; cannot be activated
     sandbox_mem_mib     INTEGER NOT NULL DEFAULT 768,
@@ -196,7 +198,8 @@ CREATE TABLE kv_files (
     model_id            TEXT NOT NULL,
     llama_commit        TEXT NOT NULL,
     ctx_size            INTEGER NOT NULL,
-    kv_type             TEXT NOT NULL,
+    kv_type_k           TEXT NOT NULL,
+    kv_type_v           TEXT NOT NULL,
     flash_attn          INTEGER NOT NULL,
     swa_full            INTEGER NOT NULL DEFAULT 0,
     prefix_hash         TEXT NOT NULL,
