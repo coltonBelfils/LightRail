@@ -201,6 +201,7 @@ const (
 	EventVerifyResult      EventType = "verify_result"
 	EventCompaction        EventType = "compaction"
 	EventSteered           EventType = "steered"
+	EventModelSwitch       EventType = "model_switch" // the retry on the secondary model starts (§8.6)
 	EventRecovered         EventType = "recovered"
 	EventWarning           EventType = "warning"
 	EventDone              EventType = "done" // sent exactly once, for every final status
@@ -208,6 +209,6 @@ const (
 
 var EventTypes = []EventType{
 	EventPhaseChange, EventPrefillProgress, EventToken, EventThinkCapTriggered, EventToolCall,
-	EventToolResult, EventBankHit, EventVerifyResult, EventCompaction, EventSteered, EventRecovered,
+	EventToolResult, EventBankHit, EventVerifyResult, EventCompaction, EventSteered, EventModelSwitch, EventRecovered,
 	EventWarning, EventDone,
 }

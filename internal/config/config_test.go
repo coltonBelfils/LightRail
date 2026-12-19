@@ -123,3 +123,20 @@ func TestEveryProblemIsReportedAtOnce(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+// escalation_retry defaults to true and can be turned off (§8.6, §12.4).
+func TestEscalationRetry(t *testing.T) {
+	for text, want := range map[string]bool{
+		"":                                    true,
+		"[llama]\nescalation_retry = false\n": false,
+		"[llama]\nescalation_retry = true\n":  true,
+	} {
+		c, err := load(t, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Llama.EscalationRetry != want {
+			t.Errorf("%q: escalation_retry = %v, want %v", text, c.Llama.EscalationRetry, want)
+		}
+	}
+}

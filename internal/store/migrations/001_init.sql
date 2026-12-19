@@ -22,10 +22,13 @@ CREATE TABLE model_profiles (
     eval_pass_rate      REAL,
     avg_gen_tps         REAL,          -- heat-soaked
     avg_prompt_tps      REAL,          -- heat-soaked
-    is_active           INTEGER NOT NULL DEFAULT 0,
-    tuned_at            TEXT NOT NULL
+    is_active           INTEGER NOT NULL DEFAULT 0, -- the primary model (§8.6)
+    is_secondary        INTEGER NOT NULL DEFAULT 0, -- the escalation secondary (§8.6)
+    tuned_at            TEXT NOT NULL,
+    CHECK (NOT (is_active = 1 AND is_secondary = 1))
 );
 CREATE UNIQUE INDEX model_profiles_single_active ON model_profiles(is_active) WHERE is_active = 1;
+CREATE UNIQUE INDEX model_profiles_single_secondary ON model_profiles(is_secondary) WHERE is_secondary = 1;
 
 CREATE TABLE ast_blobs (
     blake3              TEXT PRIMARY KEY,
@@ -60,7 +63,9 @@ CREATE TABLE runs (
     status                  TEXT NOT NULL CHECK (status IN ('queued','running','paused','done','escalated','failed','canceled')),
     phase                   TEXT NOT NULL CHECK (phase IN ('ORIENT','PLAN','ACT','VERIFY','DECIDE','DIAGNOSE','REVIEW')),
     spec_json               TEXT NOT NULL, -- Full TaskPacket, including amendments
-    model_id                TEXT,          -- set when the run starts
+    model_id                TEXT,          -- set when the run starts; the secondary's ID after a retry (§8.6)
+    attempt                 INTEGER NOT NULL DEFAULT 1, -- 2 during the retry on the secondary
+    attempts_json           TEXT,          -- one entry per finished attempt (§8.6)
     baseline_manifest_hash  TEXT,          -- captured right after staging, before any command runs
     final_manifest_hash     TEXT,          -- baseline, best partial, or final workspace manifest
     turns_used              INTEGER NOT NULL DEFAULT 0,

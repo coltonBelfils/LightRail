@@ -16,6 +16,7 @@ host                = "127.0.0.1"
 port                = 8081
 min_ctx             = 16384
 load_mode           = "none"                      # required by the [watchdog] memory limits (§9.4)
+escalation_retry    = true                        # retry escalated runs once on the secondary model (§8.6)
 
 [queue]
 chat_max_wait_s             = 60

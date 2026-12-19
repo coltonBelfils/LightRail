@@ -42,6 +42,8 @@ type Llama struct {
 	Port         int    `toml:"port"`
 	MinCtx       int    `toml:"min_ctx"`
 	LoadMode     string `toml:"load_mode"`
+	// EscalationRetry retries an escalated run once on the secondary model (§8.6).
+	EscalationRetry bool `toml:"escalation_retry"`
 }
 
 type Queue struct {
@@ -91,12 +93,13 @@ func Default() *Config {
 		},
 		Auth: Auth{Mode: "none"},
 		Llama: Llama{
-			Bin:          "/usr/local/bin/llama-server",
-			PinnedCommit: "e14727229fb6b5abacc03f2e4d77e02a3f30b861",
-			Host:         "127.0.0.1",
-			Port:         8081,
-			MinCtx:       16384,
-			LoadMode:     "none",
+			Bin:             "/usr/local/bin/llama-server",
+			PinnedCommit:    "e14727229fb6b5abacc03f2e4d77e02a3f30b861",
+			Host:            "127.0.0.1",
+			Port:            8081,
+			MinCtx:          16384,
+			LoadMode:        "none",
+			EscalationRetry: true,
 		},
 		Queue: Queue{ChatMaxWaitS: 60},
 		Sandbox: Sandbox{

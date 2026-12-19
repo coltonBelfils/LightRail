@@ -113,6 +113,31 @@ func TestOneActiveModel(t *testing.T) {
 	refused(t, c, "UNIQUE", insert, "d", 1)
 }
 
+// One secondary model (§8.6), and never the active one as well.
+func TestOneSecondaryModel(t *testing.T) {
+	c := migrated(t)
+	const insert = `INSERT INTO model_profiles(id, gguf_path, llama_commit, ctx_size, threads_gen, threads_batch, speculative_mode, is_active, is_secondary, tuned_at)
+		VALUES(?, '', '', 16384, 4, 8, 'none', ?, ?, '')`
+	exec(t, c, insert, "primary", 1, 0)
+	exec(t, c, insert, "secondary", 0, 1)
+	exec(t, c, insert, "other", 0, 0)
+	refused(t, c, "UNIQUE", insert, "second-secondary", 0, 1)
+	refused(t, c, "CHECK", insert, "both", 1, 1)
+}
+
+func TestRunsStartAtAttemptOne(t *testing.T) {
+	c := migrated(t)
+	exec(t, c, insertRun, "r", nil, "queued")
+	var attempt int
+	var attempts sql.NullString
+	if err := c.QueryRowContext(t.Context(), "SELECT attempt, attempts_json FROM runs WHERE id = 'r'").Scan(&attempt, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if attempt != 1 || attempts.Valid {
+		t.Errorf("attempt %d, attempts_json %v; want 1 and NULL", attempt, attempts)
+	}
+}
+
 func TestOnlyTheRootFrameMayLackAParent(t *testing.T) {
 	c := migrated(t)
 	exec(t, c, insertRun, "a", nil, "running")
