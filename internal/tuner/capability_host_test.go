@@ -85,8 +85,16 @@ func TestHostCapabilities(t *testing.T) {
 			if !equalProfiles(caps.Think, tc.want) {
 				t.Errorf("profile %+v, want %+v", caps.Think, tc.want)
 			}
-			if tc.plainLeaks >= 0 && len(caps.Leaks.PlainLeaks) != tc.plainLeaks {
-				t.Errorf("%d plain leaks, Layer 0 found %d", len(caps.Leaks.PlainLeaks), tc.plainLeaks)
+			// Layer 0 counted the special tokens that leak, not the
+			// adversarial texts the scan also tries.
+			leaked := 0
+			for _, p := range caps.Leaks.PlainLeaks {
+				if p.ID != 0 {
+					leaked++
+				}
+			}
+			if tc.plainLeaks >= 0 && leaked != tc.plainLeaks {
+				t.Errorf("%d special tokens leak with parse_special false, Layer 0 found %d", leaked, tc.plainLeaks)
 			}
 			if caps.Restore.SwaFull {
 				t.Error("restore needed --swa-full; Layer 0 found no model that does")
