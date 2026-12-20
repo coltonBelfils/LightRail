@@ -283,3 +283,26 @@ func TestBrokenFilesAreErrors(t *testing.T) {
 		t.Error("a missing file was accepted")
 	}
 }
+
+// §4.2: the primary keeps K at q8_0 and V at f16, because flash attention is
+// off (§4.1).
+func TestCacheTypesAreSizedSeparately(t *testing.T) {
+	m := qwen3Coder(t, 12848766112)
+	cases := []struct {
+		k, v string
+		mib  float64
+	}{
+		{"", "", 816},
+		{"q8_0", "f16", 1176},
+		{"f16", "f16", 1536},
+		{"q8_0", "q4_0", 624},
+	}
+	for _, c := range cases {
+		if got := fit(t, m, KVOptions{Ctx: 16384, TypeK: c.k, TypeV: c.v}).KVMiB; got != c.mib {
+			t.Errorf("K %q V %q: %v MiB, want %v", c.k, c.v, got, c.mib)
+		}
+	}
+	if _, err := m.Fit(KVOptions{Ctx: 16384, TypeV: "q5_1"}); err == nil {
+		t.Error("an unknown cache type was accepted")
+	}
+}
