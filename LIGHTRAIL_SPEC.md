@@ -1243,6 +1243,18 @@ Add bearer tokens (`auth.mode = "bearer"`) before exposing the port outside the 
   * `GET/POST /v1/bank/entries`, `GET /v1/bank/entries/{id}?state=` (default `verified`), `GET /v1/bank/staging`, `POST /v1/bank/entries/{id}/promote`, `POST /v1/bank/entries/{id}/quarantine`, `GET /v1/bank/stats` -> Full Bank management & telemetry over REST.
   * `GET /v1/models` -> OpenAI-compatible virtual model listing (`lightrail-coder`, `lightrail-coder-verified`, `lightrail-fast`, `lightrail-plan`) plus active backing model metadata.
   * `GET /v1/health` -> Live RAM (`MemAvailable`, PSI memory pressure), CPU package temp, NVMe composite temp, active model ID, KV slot cache stats, queue depth, Wi-Fi signal/link state.
+    The body, from lenovo-llm. A source that cannot be read gives `null` for its fields and a line in `errors` (omitted when empty), never a failed request. `link_quality`, `signal_dbm` and `noise_dbm` come from `/proc/net/wireless`; `noise_dbm` is `null` when the driver does not report it, as ath10k does not:
+    ```json
+    {
+      "time": "2026-12-20T10:13:23Z",
+      "memory": { "mem_available_mib": 15001.5, "psi_some_avg10": 0, "psi_full_avg10": 0 },
+      "temps": { "cpu_package_c": 55, "nvme_composite_c": 30.85 },
+      "active_model": null,
+      "kv_files": { "count": 0, "bytes": 0 },
+      "queue": { "depth": 0, "paused": [] },
+      "wifi": { "iface": "wlp107s0", "operstate": "up", "link_quality": 57, "signal_dbm": -53, "noise_dbm": null }
+    }
+    ```
 
 #### Final Statuses and Reason Codes
 This list is complete for runs. A caller can act on these codes without reading any prose.
