@@ -210,10 +210,11 @@ type Delta struct {
 // Gap is a place where the stream skipped IDs: a character that spans
 // several tokens arrives as one chunk carrying only the last ID (§4.1).
 type Gap struct {
-	At       int    `json:"at"`  // generated tokens received before it
-	Size     int    `json:"gap"` // IDs missing
-	Repaired bool   `json:"repaired"`
-	Text     string `json:"-"` // the chunk's content
+	At       int    `json:"at"`       // IDs before it in the stream (repaired ones included)
+	Size     int    `json:"gap"`      // IDs missing
+	Repaired bool   `json:"repaired"` // filled exactly from the chunk's text
+	Text     string `json:"-"`        // the chunk's content
+	n        int    // IDs the chunk carried
 }
 
 // Result is a finished completion.
@@ -226,18 +227,16 @@ type Result struct {
 	StopType    string // "eos", "limit" or "word"
 	Truncated   bool   // the server truncated the prompt
 	Timings     Timings
-	Gaps        []Gap // in stream order; see Result.Open
-	Elapsed     time.Duration
-}
-
-// Open reports whether any gap is unrepaired.
-func (r Result) Open() bool {
-	for _, g := range r.Gaps {
-		if !g.Repaired {
-			return true
-		}
-	}
-	return false
+	Gaps        []Gap // in stream order
+	// TokenGap means a gap could not be filled exactly, so the text of the
+	// gap's chunks was re-tokenized: the IDs may differ from the ones the
+	// server holds, and the next turn may re-read up to one turn of output.
+	// It is reported as a token_gap warning.
+	TokenGap bool
+	// CutMidChar means generation ended inside a character: the server
+	// counted IDs it never sent. The turn is truncated (§4.4).
+	CutMidChar bool
+	Elapsed    time.Duration
 }
 
 // chunk is one streamed /completion event at the pinned build.
@@ -276,7 +275,7 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(Delta) 
 	}
 	defer resp.Body.Close()
 
-	var col collector
+	col := collector{tokenize: func(text string) ([]int, error) { return c.tokenizeRawUntrusted(ctx, text) }}
 	sc := bufio.NewScanner(resp.Body)
 	// The final chunk repeats the prompt and the settings, so it can be long.
 	sc.Buffer(make([]byte, 64<<10), 64<<20)
@@ -299,7 +298,10 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(Delta) 
 		if ch.Error != nil {
 			return Result{}, &ServerError{Body: string(ch.Error)}
 		}
-		d := col.add(ch)
+		d, err := col.add(ch)
+		if err != nil {
+			return Result{}, err
+		}
 		if onDelta != nil && (d.Progress != nil || len(d.Tokens) > 0 || d.Content != "") {
 			if err := onDelta(d); err != nil {
 				return Result{}, err
@@ -322,52 +324,66 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(Delta) 
 
 // collector rebuilds the generated IDs from the stream (§4.1 item 4).
 type collector struct {
-	tokens []int
-	text   strings.Builder
-	gaps   []Gap
-	final  *chunk
+	// tokenize is parse_special false. It only ever sees the model's own
+	// output, one gap's text at a time.
+	tokenize func(text string) ([]int, error)
+	tokens   []int
+	text     strings.Builder
+	gaps     []Gap
+	lost     int // IDs of gaps not filled, which never arrive
+	final    *chunk
 }
 
-func (c *collector) add(ch chunk) Delta {
+// add takes one chunk. The Delta's Tokens are the chunk's IDs with a
+// repaired gap's IDs in front.
+func (c *collector) add(ch chunk) (Delta, error) {
 	if ch.Stop {
 		c.final = &ch
 	}
 	// Prefill progress chunks carry "tokens": [0] at the pinned build. 0 is a
 	// real token ID, so they are recognised by prompt_progress, not by value.
 	if ch.PromptProgress != nil {
-		return Delta{Progress: ch.PromptProgress}
+		return Delta{Progress: ch.PromptProgress}, nil
 	}
-	if len(ch.Tokens) > 0 && ch.TokensPredicted > c.received()+len(ch.Tokens) {
-		c.gaps = append(c.gaps, Gap{
-			At:   len(c.tokens),
-			Size: ch.TokensPredicted - c.received() - len(ch.Tokens),
-			Text: ch.Content,
-		})
+	toks := ch.Tokens
+	if k := ch.TokensPredicted - c.received() - len(toks); len(toks) > 0 && k > 0 {
+		g := Gap{At: len(c.tokens), Size: k, Text: ch.Content, n: len(toks)}
+		// Step 1: the chunk's text, tokenized, is the missing IDs plus the
+		// one that arrived.
+		fixed, err := c.tokenize(ch.Content)
+		if err != nil {
+			return Delta{}, fmt.Errorf("repairing a dropped token: %w", err)
+		}
+		if len(fixed) == k+1 && fixed[k] == toks[len(toks)-1] {
+			toks = append(fixed[:k:k], toks...)
+			g.Repaired, g.n = true, len(toks)
+		} else {
+			c.lost += k
+		}
+		c.gaps = append(c.gaps, g)
 	}
-	c.tokens = append(c.tokens, ch.Tokens...)
+	c.tokens = append(c.tokens, toks...)
 	c.text.WriteString(ch.Content)
-	return Delta{Tokens: ch.Tokens, Content: ch.Content}
+	return Delta{Tokens: toks, Content: ch.Content}, nil
 }
 
 // received counts the IDs the server has generated so far, sent or not.
-func (c *collector) received() int {
-	n := len(c.tokens)
-	for _, g := range c.gaps {
-		n += g.Size
-	}
-	return n
-}
+func (c *collector) received() int { return len(c.tokens) + c.lost }
 
 func (c *collector) finish(eog map[int]bool) (Result, error) {
 	if c.final == nil {
 		return Result{}, errors.New("llama-server /completion: stream ended without a stop chunk")
 	}
 	r := Result{
-		Tokens:    c.tokens,
-		Text:      c.text.String(),
-		StopType:  c.final.StopType,
-		Truncated: c.final.Truncated,
-		Gaps:      c.gaps,
+		Text:       c.text.String(),
+		StopType:   c.final.StopType,
+		Truncated:  c.final.Truncated,
+		Gaps:       c.gaps,
+		CutMidChar: c.final.TokensPredicted > c.received(),
+	}
+	var err error
+	if r.Tokens, r.TokenGap, err = c.retokenizeGaps(); err != nil {
+		return Result{}, err
 	}
 	if c.final.Timings != nil {
 		r.Timings = *c.final.Timings
@@ -379,4 +395,37 @@ func (c *collector) finish(eog map[int]bool) (Result, error) {
 		r.Tokens, r.EOGStripped = r.Tokens[:n-1], true
 	}
 	return r, nil
+}
+
+// retokenizeGaps is step 2: for each gap step 1 could not fill, it replaces
+// the IDs of that gap's chunk (and of any gap chunks right after it) with
+// their text tokenized again. Every other ID stays as it arrived. The
+// whole output is never re-tokenized: that would turn a delimiter the model
+// quoted as ordinary tokens into the real one.
+func (c *collector) retokenizeGaps() ([]int, bool, error) {
+	out := make([]int, 0, len(c.tokens)+c.lost)
+	next, changed := 0, false
+	for i := 0; i < len(c.gaps); i++ {
+		g := c.gaps[i]
+		if g.Repaired {
+			continue
+		}
+		start, end, text := g.At, g.At+g.n, g.Text
+		for i+1 < len(c.gaps) && !c.gaps[i+1].Repaired && c.gaps[i+1].At == end {
+			i++
+			end += c.gaps[i].n
+			text += c.gaps[i].Text
+		}
+		ids, err := c.tokenize(text)
+		if err != nil {
+			return nil, false, fmt.Errorf("re-tokenizing a dropped token's text: %w", err)
+		}
+		out = append(out, c.tokens[next:start]...)
+		out = append(out, ids...)
+		next, changed = end, true
+	}
+	if !changed {
+		return c.tokens, false, nil
+	}
+	return append(out, c.tokens[next:]...), true, nil
 }

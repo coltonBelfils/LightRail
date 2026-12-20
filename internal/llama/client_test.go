@@ -191,45 +191,101 @@ func TestCompleteReplaysCapturedTurns(t *testing.T) {
 	}
 }
 
-// Without repair (LTRL-76) the client keeps the IDs that arrived and marks
-// where the stream skipped some; the fixtures say where Layer 0 found them.
-func TestCompleteFindsCapturedGaps(t *testing.T) {
+// Step 1 of the repair (§4.1): Layer 0 filled every gap in these turns
+// exactly, which the next turn's prompt_n confirmed.
+func TestCompleteRepairsCapturedGaps(t *testing.T) {
 	for _, name := range []string{"qwen3-coder-emoji", "gpt-oss-unicode"} {
 		t.Run(name, func(t *testing.T) {
 			fx := loadFixture(t, name)
 			fs := newFakeServer(t, fx.chunks)
-			res, err := NewClient(fs.URL, fx.eog).Complete(context.Background(), Request{Prompt: []int{1}, NPredict: 512}, nil)
+			fs.tokenized = fx.tokenized
+			var streamed []int
+			res, err := NewClient(fs.URL, fx.eog).Complete(context.Background(), Request{Prompt: []int{1}, NPredict: 512}, func(d Delta) error {
+				streamed = append(streamed, d.Tokens...)
+				return nil
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Take the repaired IDs out of the expected array, and count
-			// each gap's position in IDs that arrived.
-			var arrived []int
-			var want []Gap
-			next, missing := 0, 0
-			for _, g := range fx.gaps {
-				arrived = append(arrived, fx.expect[next:g.At]...)
-				want = append(want, Gap{At: g.At - missing, Size: g.Size})
-				next, missing = g.At+g.Size, missing+g.Size
+			if !slices.Equal(res.Tokens, fx.expect) {
+				t.Errorf("tokens\n got %v\nwant %v", res.Tokens, fx.expect)
 			}
-			arrived = append(arrived, fx.expect[next:]...)
-			if !slices.Equal(res.Tokens, arrived) {
-				t.Errorf("tokens\n got %v\nwant %v", res.Tokens, arrived)
+			if !slices.Equal(streamed[:len(streamed)-1], fx.expect) {
+				t.Errorf("deltas do not carry the repaired IDs")
 			}
 			got := slices.Clone(res.Gaps)
 			for i := range got {
 				if got[i].Text == "" {
 					t.Errorf("gap %d has no text", i)
 				}
-				got[i].Text = ""
+				got[i].Text, got[i].n = "", 0
 			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("gaps\n got %v\nwant %v", got, want)
+			if !reflect.DeepEqual(got, fx.gaps) {
+				t.Errorf("gaps\n got %v\nwant %v", got, fx.gaps)
 			}
-			if !res.Open() || !res.EOGStripped {
-				t.Errorf("Open %v, EOGStripped %v", res.Open(), res.EOGStripped)
+			if res.TokenGap || res.CutMidChar || !res.EOGStripped {
+				t.Errorf("TokenGap %v, CutMidChar %v, EOGStripped %v", res.TokenGap, res.CutMidChar, res.EOGStripped)
+			}
+			if len(fs.tokenize) != len(fx.gaps) || fs.tokenize[0]["parse_special"] != false {
+				t.Errorf("tokenize calls %v", fs.tokenize)
 			}
 		})
+	}
+}
+
+// Step 2: a gap the chunk's text does not fill is re-tokenized at the end
+// from its own text only. The quoted delimiter elsewhere keeps the IDs that
+// arrived, which re-tokenizing the whole output would have lost.
+func TestCompleteRetokenizesOnlyTheGap(t *testing.T) {
+	fs := newFakeServer(t, raw(
+		`{"content":"","tokens":[0],"stop":false,"tokens_predicted":0,"prompt_progress":{"total":1,"cache":0,"processed":1,"time_ms":1}}`,
+		`{"content":"<|im_end|>","tokens":[27,91,318,6213,91,29],"stop":false,"tokens_predicted":6}`,
+		`{"content":" ","tokens":[220],"stop":false,"tokens_predicted":7}`,
+		`{"content":"X","tokens":[903],"stop":false,"tokens_predicted":9}`,
+		`{"content":"Y","tokens":[904],"stop":false,"tokens_predicted":11}`,
+		`{"content":"!","tokens":[0],"stop":false,"tokens_predicted":12}`,
+		`{"content":"","tokens":[151645],"stop":false,"tokens_predicted":13}`,
+		`{"content":"","tokens":[],"stop":true,"stop_type":"eos","tokens_predicted":13}`,
+	))
+	// "X" alone does not end in 903, so step 1 fails twice; the two gap
+	// chunks are adjacent, so their text is re-tokenized together.
+	fs.tokenized = map[string][]int{"X": {50}, "Y": {51}, "XY": {800, 801, 802, 803, 804}}
+	res, err := NewClient(fs.URL, qwenEOG).Complete(context.Background(), Request{Prompt: []int{1}, NPredict: 64}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int{27, 91, 318, 6213, 91, 29, 220, 800, 801, 802, 803, 804, 0}
+	if !slices.Equal(res.Tokens, want) {
+		t.Errorf("tokens\n got %v\nwant %v", res.Tokens, want)
+	}
+	if !res.TokenGap || res.CutMidChar || !res.EOGStripped {
+		t.Errorf("TokenGap %v, CutMidChar %v, EOGStripped %v", res.TokenGap, res.CutMidChar, res.EOGStripped)
+	}
+	if len(res.Gaps) != 2 || res.Gaps[0].Repaired || res.Gaps[0].At != 7 || res.Gaps[1].At != 8 {
+		t.Errorf("gaps %+v", res.Gaps)
+	}
+	var texts []string
+	for _, r := range fs.tokenize {
+		texts = append(texts, r["content"].(string))
+	}
+	if !slices.Equal(texts, []string{"X", "Y", "XY"}) {
+		t.Errorf("tokenized %q", texts)
+	}
+}
+
+// Step 3: the server counted IDs it never sent before it stopped, so the
+// output ends inside a character.
+func TestCompleteCutMidChar(t *testing.T) {
+	fs := newFakeServer(t, raw(
+		`{"content":"ok","tokens":[562],"stop":false,"tokens_predicted":1}`,
+		`{"content":"","tokens":[],"stop":true,"stop_type":"limit","tokens_predicted":3}`,
+	))
+	res, err := NewClient(fs.URL, qwenEOG).Complete(context.Background(), Request{Prompt: []int{1}, NPredict: 3}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.CutMidChar || res.TokenGap || !slices.Equal(res.Tokens, []int{562}) {
+		t.Errorf("%+v", res)
 	}
 }
 
