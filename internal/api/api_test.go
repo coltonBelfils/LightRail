@@ -136,6 +136,13 @@ func TestDecodeTaskPacketRejects(t *testing.T) {
 		"zero budget":              {`{` + ws + `,` + minimal + `,"budget":{"max_turns":0}}`, InvalidBudget},
 		"negative budget":          {`{` + ws + `,` + minimal + `,"budget":{"max_wall_seconds":-1}}`, InvalidBudget},
 		"budget of the wrong type": {`{` + ws + `,` + minimal + `,"budget":{"max_turns":"40"}}`, InvalidRequest},
+		"unknown phase_caps field": {caps(`"max_review_turns":1`), InvalidRequest},
+		"unknown phase name":       {caps(`"max_think_tokens":{"orient":10}`), InvalidRequest},
+		"zero turn cap":            {caps(`"max_plan_turns":0`), InvalidBudget},
+		"negative turn cap":        {caps(`"max_failed_hypotheses":-1`), InvalidBudget},
+		"zero action tokens":       {caps(`"max_action_tokens":{"act":0}`), InvalidBudget},
+		"negative think tokens":    {caps(`"max_think_tokens":{"plan":-1}`), InvalidBudget},
+		"phase tokens as a number": {caps(`"max_think_tokens":250`), InvalidRequest},
 		"verify_cmd empty argv":    {withSpec(`"verify_cmds":[[]]`), InvalidRequest},
 		"verify_cmd blank string":  {withSpec(`"verify_cmds":["  "]`), InvalidRequest},
 		"verify_cmd of wrong type": {withSpec(`"verify_cmds":[{"cmd":"go test"}]`), InvalidRequest},
@@ -145,6 +152,68 @@ func TestDecodeTaskPacketRejects(t *testing.T) {
 			_, err := DecodeTaskPacket(strings.NewReader(tc.body))
 			wantCode(t, err, tc.code)
 		})
+	}
+}
+
+// caps returns a minimal task whose budget.phase_caps holds fields.
+func caps(fields string) string {
+	return `{"workspace":{"type":"inline","prompt":"x"},` + minimal + `,"budget":{"phase_caps":{` + fields + `}}}`
+}
+
+// The phase_caps example in §11.1 decodes and round-trips.
+func TestSpecPhaseCapsExampleRoundTrips(t *testing.T) {
+	example := between(t, between(t, spec(t), "* **Phase caps (optional)**", "* **Idempotent"), "```json\n", "```")
+	body := `{"workspace":{"type":"inline","prompt":"x"},` + minimal + `,"budget":{` + example + `}}`
+	p, err := DecodeTaskPacket(strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := p.Budget.PhaseCaps
+	if c == nil || c.MaxPlanTurns != 8 || c.MaxActTurns != 10 || c.MaxFrameTurns != 10 || c.MaxFailedHypotheses != 3 ||
+		*c.MaxThinkTokens.Plan != 1000 || *c.MaxActionTokens.Act != 2048 || *c.MaxActionTokens.Review != 768 {
+		t.Fatalf("got %+v", c)
+	}
+	out, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameJSON(t, out, body)
+}
+
+func TestPhaseCapsAreOptionalOneByOne(t *testing.T) {
+	for _, tc := range []struct {
+		fields string
+		check  func(*PhaseCaps) bool
+	}{
+		{``, func(c *PhaseCaps) bool { return *c == PhaseCaps{} }},
+		{`"max_act_turns":4`, func(c *PhaseCaps) bool { return c.MaxActTurns == 4 && c.MaxPlanTurns == 0 }},
+		// A zero think cap is a zero-think phase, not "not set".
+		{`"max_think_tokens":{"act":0}`, func(c *PhaseCaps) bool {
+			return c.MaxThinkTokens.Act != nil && *c.MaxThinkTokens.Act == 0 && c.MaxThinkTokens.Plan == nil
+		}},
+		{`"max_think_tokens":null,"max_action_tokens":{"plan":null}`, func(c *PhaseCaps) bool { return *c == PhaseCaps{} }},
+	} {
+		body := caps(tc.fields)
+		p, err := DecodeTaskPacket(strings.NewReader(body))
+		if err != nil {
+			t.Errorf("%s: %v", tc.fields, err)
+			continue
+		}
+		if p.Budget.PhaseCaps == nil || !tc.check(p.Budget.PhaseCaps) {
+			t.Errorf("%s: got %+v", tc.fields, p.Budget.PhaseCaps)
+			continue
+		}
+		out, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back TaskPacket
+		if err := json.Unmarshal(out, &back); err != nil {
+			t.Fatalf("%s: re-decoding %s: %v", tc.fields, out, err)
+		}
+		if !reflect.DeepEqual(back.Budget.PhaseCaps, p.Budget.PhaseCaps) {
+			t.Errorf("%s: round trip gave %+v, want %+v", tc.fields, back.Budget.PhaseCaps, p.Budget.PhaseCaps)
+		}
 	}
 }
 

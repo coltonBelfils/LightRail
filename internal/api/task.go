@@ -77,39 +77,125 @@ func (c *Criteria) UnmarshalJSON(b []byte) error {
 
 // Budget holds the caller's limits. Zero means not set.
 type Budget struct {
-	MaxTurns             int `json:"max_turns,omitempty"`
-	MaxVerifyAttempts    int `json:"max_verify_attempts,omitempty"`
-	MaxWallSeconds       int `json:"max_wall_seconds,omitempty"`
-	VerifyTimeoutSeconds int `json:"verify_timeout_seconds,omitempty"`
+	MaxTurns             int        `json:"max_turns,omitempty"`
+	MaxVerifyAttempts    int        `json:"max_verify_attempts,omitempty"`
+	MaxWallSeconds       int        `json:"max_wall_seconds,omitempty"`
+	VerifyTimeoutSeconds int        `json:"verify_timeout_seconds,omitempty"`
+	PhaseCaps            *PhaseCaps `json:"phase_caps,omitempty"` // nil: the model profile's caps
 }
 
 // UnmarshalJSON refuses an explicit zero, which would otherwise read as "not
 // set" and silently get the default.
 func (b *Budget) UnmarshalJSON(data []byte) error {
 	var in struct {
-		MaxTurns             *int `json:"max_turns"`
-		MaxVerifyAttempts    *int `json:"max_verify_attempts"`
-		MaxWallSeconds       *int `json:"max_wall_seconds"`
-		VerifyTimeoutSeconds *int `json:"verify_timeout_seconds"`
+		MaxTurns             *int       `json:"max_turns"`
+		MaxVerifyAttempts    *int       `json:"max_verify_attempts"`
+		MaxWallSeconds       *int       `json:"max_wall_seconds"`
+		VerifyTimeoutSeconds *int       `json:"verify_timeout_seconds"`
+		PhaseCaps            *PhaseCaps `json:"phase_caps"`
 	}
 	if err := decodeStrict(bytes.NewReader(data), &in); err != nil {
 		return err
 	}
-	for _, f := range []struct {
-		name string
-		from *int
-		to   *int
-	}{
+	if err := atLeast("budget.", 1, []positive{
 		{"max_turns", in.MaxTurns, &b.MaxTurns},
 		{"max_verify_attempts", in.MaxVerifyAttempts, &b.MaxVerifyAttempts},
 		{"max_wall_seconds", in.MaxWallSeconds, &b.MaxWallSeconds},
 		{"verify_timeout_seconds", in.VerifyTimeoutSeconds, &b.VerifyTimeoutSeconds},
+	}); err != nil {
+		return err
+	}
+	b.PhaseCaps = in.PhaseCaps
+	return nil
+}
+
+// PhaseCaps overrides the active model profile's per-phase caps for one task
+// (§8). A cap left out keeps the profile's value. Whether the token caps fit
+// Zone 3 depends on the profiles, so that is checked at submission.
+type PhaseCaps struct {
+	MaxPlanTurns        int         `json:"max_plan_turns,omitempty"` // each PLAN or DIAGNOSE visit
+	MaxActTurns         int         `json:"max_act_turns,omitempty"`  // each ACT cycle
+	MaxFrameTurns       int         `json:"max_frame_turns,omitempty"`
+	MaxFailedHypotheses int         `json:"max_failed_hypotheses,omitempty"`
+	MaxThinkTokens      PhaseTokens `json:"max_think_tokens,omitzero"`  // 0 is allowed: a zero-think phase
+	MaxActionTokens     PhaseTokens `json:"max_action_tokens,omitzero"` // at least 1
+}
+
+// PhaseTokens holds one token cap for each LLM phase. Nil means not set, so
+// that a think cap of 0 can be told apart from a missing one.
+type PhaseTokens struct {
+	Plan     *int `json:"plan,omitempty"`
+	Act      *int `json:"act,omitempty"`
+	Diagnose *int `json:"diagnose,omitempty"`
+	Review   *int `json:"review,omitempty"`
+}
+
+func (t *PhaseTokens) entries() []struct {
+	name string
+	v    *int
+} {
+	return []struct {
+		name string
+		v    *int
+	}{{"plan", t.Plan}, {"act", t.Act}, {"diagnose", t.Diagnose}, {"review", t.Review}}
+}
+
+// UnmarshalJSON refuses unknown keys, turn and action caps below 1, and think
+// caps below 0.
+func (c *PhaseCaps) UnmarshalJSON(data []byte) error {
+	var in struct {
+		MaxPlanTurns        *int        `json:"max_plan_turns"`
+		MaxActTurns         *int        `json:"max_act_turns"`
+		MaxFrameTurns       *int        `json:"max_frame_turns"`
+		MaxFailedHypotheses *int        `json:"max_failed_hypotheses"`
+		MaxThinkTokens      PhaseTokens `json:"max_think_tokens"`
+		MaxActionTokens     PhaseTokens `json:"max_action_tokens"`
+	}
+	if err := decodeStrict(bytes.NewReader(data), &in); err != nil {
+		return err
+	}
+	const prefix = "budget.phase_caps."
+	if err := atLeast(prefix, 1, []positive{
+		{"max_plan_turns", in.MaxPlanTurns, &c.MaxPlanTurns},
+		{"max_act_turns", in.MaxActTurns, &c.MaxActTurns},
+		{"max_frame_turns", in.MaxFrameTurns, &c.MaxFrameTurns},
+		{"max_failed_hypotheses", in.MaxFailedHypotheses, &c.MaxFailedHypotheses},
+	}); err != nil {
+		return err
+	}
+	for _, f := range []struct {
+		name  string
+		min   int
+		phase PhaseTokens
+	}{
+		{"max_think_tokens", 0, in.MaxThinkTokens},
+		{"max_action_tokens", 1, in.MaxActionTokens},
 	} {
+		for _, e := range f.phase.entries() {
+			if e.v != nil && *e.v < f.min {
+				return &Error{InvalidBudget, fmt.Sprintf("%s%s.%s must be at least %d", prefix, f.name, e.name, f.min)}
+			}
+		}
+	}
+	c.MaxThinkTokens, c.MaxActionTokens = in.MaxThinkTokens, in.MaxActionTokens
+	return nil
+}
+
+// positive is one optional integer field: from is what the JSON held (nil if
+// absent) and to is where an accepted value goes.
+type positive struct {
+	name string
+	from *int
+	to   *int
+}
+
+func atLeast(prefix string, min int, fields []positive) error {
+	for _, f := range fields {
 		if f.from == nil {
 			continue
 		}
-		if *f.from < 1 {
-			return &Error{InvalidBudget, "budget." + f.name + " must be at least 1"}
+		if *f.from < min {
+			return &Error{InvalidBudget, fmt.Sprintf("%s%s must be at least %d", prefix, f.name, min)}
 		}
 		*f.to = *f.from
 	}
