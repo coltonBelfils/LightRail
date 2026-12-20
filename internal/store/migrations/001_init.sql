@@ -15,11 +15,15 @@ CREATE TABLE model_profiles (
     threads_gen         INTEGER NOT NULL,
     threads_batch       INTEGER NOT NULL,
     speculative_mode    TEXT NOT NULL, -- a --spec-type value
+    spec_ngram_mod_n_min INTEGER,      -- --spec-ngram-mod-n-min; NULL keeps the build's default
+    spec_ngram_mod_n_max INTEGER,      -- --spec-ngram-mod-n-max; NULL keeps the build's default
     draft_gguf_path     TEXT,
     think_start_tag     TEXT,          -- NULL for non-thinking models
     think_end_tags_json TEXT,          -- ordered; the first is forced
     grammar_triggers_json TEXT,        -- JSON array of server_grammar_trigger objects
     preserved_tokens_json TEXT,        -- JSON array of special-token strings
+    client_budget       INTEGER NOT NULL DEFAULT 0, -- 1 when the template prefills the start tag: two-request think-cap (§4.4)
+    phase_caps_json     TEXT,          -- per-phase cap defaults (§8); NULL or a missing key keeps the built-in default
     peak_rss_mib        INTEGER,
     eval_pass_rate      REAL,
     avg_gen_tps         REAL,          -- heat-soaked
@@ -68,6 +72,7 @@ CREATE TABLE runs (
     model_id                TEXT,          -- set when the run starts; the secondary's ID after a retry (§8.6)
     attempt                 INTEGER NOT NULL DEFAULT 1, -- 2 during the retry on the secondary
     attempts_json           TEXT,          -- one entry per finished attempt (§8.6)
+    phase_caps_json         TEXT,          -- effective phase caps of the current attempt, fixed when it starts (§8)
     baseline_manifest_hash  TEXT,          -- captured right after staging, before any command runs
     final_manifest_hash     TEXT,          -- baseline, best partial, or final workspace manifest
     turns_used              INTEGER NOT NULL DEFAULT 0,
