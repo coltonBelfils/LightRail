@@ -16,11 +16,22 @@ const (
 // KVOptions are the llama-server settings that decide the size of a KV cache
 // with one slot.
 type KVOptions struct {
-	Ctx     int
-	UBatch  int    // 0 means llama-server's default of 512
-	SWAFull bool   // --swa-full
-	TypeK   string // --cache-type-k; "" means q8_0
-	TypeV   string // --cache-type-v; "" means q8_0
+	Ctx       int
+	UBatch    int    // 0 means llama-server's default of 512
+	SWAFull   bool   // --swa-full
+	TypeK     string // --cache-type-k; "" means q8_0
+	TypeV     string // --cache-type-v; "" means q8_0
+	FlashAttn string // --flash-attn: "on" or "off"; "" means on
+}
+
+func (o KVOptions) flashOff() (bool, error) {
+	switch o.FlashAttn {
+	case "", "on":
+		return false, nil
+	case "off":
+		return true, nil
+	}
+	return false, fmt.Errorf("unknown --flash-attn value %q", o.FlashAttn)
 }
 
 // cacheBytes is the size of one cached value as a fraction, from ggml's
@@ -41,7 +52,11 @@ func cacheBytes(typ string) (num, den uint64, err error) {
 type Fit struct {
 	WeightsMiB float64
 	KVMiB      float64
-	LeftMiB    float64 // for the compute buffers, which only loading can measure
+	// ScoreMiB is the attention-score buffer that llama-server keeps with
+	// flash attention off: n_ctx x ubatch x heads x 4 bytes, reserved at load
+	// and committed as the context fills (§4.1 item 1). 0 with it on.
+	ScoreMiB float64
+	LeftMiB  float64 // for the other compute buffers, which only loading can measure
 }
 
 // Possible is false if the model cannot fit whatever its compute buffers need.
@@ -57,9 +72,60 @@ func (m *Model) Fit(o KVOptions) (Fit, error) {
 	if err != nil {
 		return Fit{}, err
 	}
-	f := Fit{WeightsMiB: float64(m.FileBytes) / mib, KVMiB: float64(kv) / mib}
-	f.LeftMiB = BudgetMiB - f.WeightsMiB - f.KVMiB
+	scores, err := m.scoreBytes(o)
+	if err != nil {
+		return Fit{}, err
+	}
+	f := Fit{WeightsMiB: float64(m.FileBytes) / mib, KVMiB: float64(kv) / mib, ScoreMiB: float64(scores) / mib}
+	f.LeftMiB = BudgetMiB - f.WeightsMiB - f.KVMiB - f.ScoreMiB
 	return f, nil
+}
+
+// scoreBytes is the KQ buffer of one ubatch without flash attention: f32
+// scores for every cached cell, every token of the batch and every head.
+// It also refuses the cache settings that llama-server refuses to start with.
+func (m *Model) scoreBytes(o KVOptions) (uint64, error) {
+	off, err := o.flashOff()
+	if err != nil || !off {
+		return 0, err
+	}
+	if t := o.TypeV; t != "f16" {
+		return 0, fmt.Errorf("flash attention off needs an f16 V cache, not %q", cacheName(t))
+	}
+	if m.mla() && cacheName(o.TypeK) != cacheName(o.TypeV) {
+		// The compressed MLA state has no separate V (LTRL-64).
+		return 0, fmt.Errorf("an MLA model cannot mix K (%s) and V (%s) cache types", cacheName(o.TypeK), cacheName(o.TypeV))
+	}
+	blocks, ok := m.number("block_count")
+	if !ok || blocks == 0 || blocks > maxLayers {
+		return 0, fmt.Errorf("no usable block_count for architecture %q", m.arch())
+	}
+	var heads uint64
+	for i := range int(blocks) {
+		n, ok := m.perLayer("attention.head_count", i)
+		if !ok || n > maxLayers {
+			return 0, fmt.Errorf("no usable attention.head_count for layer %d", i)
+		}
+		heads = max(heads, n)
+	}
+	ub := uint64(o.UBatch)
+	if ub == 0 {
+		ub = 512
+	}
+	return pad256(uint64(o.Ctx)) * ub * heads * 4, nil
+}
+
+func cacheName(t string) string {
+	if t == "" {
+		return "q8_0"
+	}
+	return t
+}
+
+func (m *Model) mla() bool {
+	k, _ := m.number("attention.key_length_mla")
+	v, _ := m.number("attention.value_length_mla")
+	return k > 0 && v > 0
 }
 
 // kvBytes follows llama_kv_cache and llama_kv_cache_iswa in the pinned
@@ -123,9 +189,7 @@ func (m *Model) layers() ([]layer, error) {
 
 	// A file with these keys keeps the compressed state, K only. A file of the
 	// same model without them, from an older converter, keeps full K and V.
-	mlaK, _ := m.number("attention.key_length_mla")
-	mlaV, _ := m.number("attention.value_length_mla")
-	mla := mlaK > 0 && mlaV > 0
+	mla := m.mla()
 
 	layers := make([]layer, blocks)
 	for i := range layers {

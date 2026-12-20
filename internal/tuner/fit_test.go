@@ -306,3 +306,52 @@ func TestCacheTypesAreSizedSeparately(t *testing.T) {
 		t.Error("an unknown cache type was accepted")
 	}
 }
+
+// §4.1 item 1: without flash attention, the KQ scores of one ubatch sit in the
+// compute buffer (LTRL-251, LTRL-255).
+func TestFlashAttentionOffCountsTheScoreBuffer(t *testing.T) {
+	m := qwen3Coder(t, 12848766112)
+	for _, c := range []struct {
+		ub  int
+		mib float64
+	}{{128, 256}, {256, 512}, {0, 1024}} {
+		f := fit(t, m, KVOptions{Ctx: 16384, UBatch: c.ub, TypeK: "q8_0", TypeV: "f16", FlashAttn: "off"})
+		if f.ScoreMiB != c.mib {
+			t.Errorf("-ub %d: score buffer %v MiB, want %v", c.ub, f.ScoreMiB, c.mib)
+		}
+		if want := BudgetMiB - f.WeightsMiB - f.KVMiB - f.ScoreMiB; f.LeftMiB != want {
+			t.Errorf("-ub %d: left %v, want %v", c.ub, f.LeftMiB, want)
+		}
+	}
+	// §4.2 leaves the primary 416 MiB for compute buffers; the score buffer
+	// takes 256 of them at -ub 128.
+	if f := fit(t, m, KVOptions{Ctx: 16384, UBatch: 128, TypeK: "q8_0", TypeV: "f16", FlashAttn: "off"}); math.Abs(f.LeftMiB-(416-256)) > 2 {
+		t.Errorf("primary settings: %.0f MiB left, want about 160", f.LeftMiB)
+	}
+	for _, on := range []string{"", "on"} {
+		if f := fit(t, m, KVOptions{Ctx: 16384, FlashAttn: on}); f.ScoreMiB != 0 {
+			t.Errorf("flash attention %q: score buffer %v", on, f.ScoreMiB)
+		}
+	}
+}
+
+func TestFitRefusesCacheSettingsTheServerRefuses(t *testing.T) {
+	qwen, glm := qwen3Coder(t, 12848766112), glm47Flash(t, 12907368800)
+	for name, c := range map[string]struct {
+		m *Model
+		o KVOptions
+	}{
+		"quantized V without flash attention": {qwen, KVOptions{Ctx: 16384, TypeV: "q8_0", FlashAttn: "off"}},
+		"default V without flash attention":   {qwen, KVOptions{Ctx: 16384, FlashAttn: "off"}},
+		"MLA with mixed K and V":              {glm, KVOptions{Ctx: 16384, TypeK: "q8_0", TypeV: "f16", FlashAttn: "off"}},
+		"unknown flash attention value":       {qwen, KVOptions{Ctx: 16384, FlashAttn: "auto"}},
+	} {
+		if f, err := c.m.Fit(c.o); err == nil {
+			t.Errorf("%s: got %+v", name, f)
+		}
+	}
+	// What LTRL-64 found GLM needs with flash attention off.
+	if f := fit(t, glm, KVOptions{Ctx: 16384, TypeK: "f16", TypeV: "f16", FlashAttn: "off"}); f.ScoreMiB != 640 {
+		t.Errorf("GLM f16/f16: score buffer %v MiB, want 640", f.ScoreMiB)
+	}
+}
