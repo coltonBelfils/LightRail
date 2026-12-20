@@ -2,9 +2,11 @@ package llama
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -285,10 +287,65 @@ type TurnResult struct {
 	// Forced means a client_budget turn reached its cap and the client
 	// appended the budget message.
 	Forced bool
+	// Unarmed is the request the guard abandoned, if it fired; the turn was
+	// then retried once as a zero-think turn, and nothing of it is kept.
+	Unarmed *Result
+	// Truncated means generation stopped before the action was complete:
+	// at n_predict, or inside a character. The engine rewinds the turn
+	// (§4.4); Action refuses it.
+	Truncated bool
+
+	lazy     bool
+	triggers []string
 }
 
 // Last is the result of the request that produced the action.
 func (r TurnResult) Last() Result { return r.Requests[len(r.Requests)-1] }
+
+// GuardTokens is how many generated tokens a lazy thinking request gets to
+// show its start tag or a trigger (§4.4's unarmed start-tag guard).
+const GuardTokens = 16
+
+// ErrTruncated is Action's error for a turn cut off before its action
+// ended.
+var ErrTruncated = errors.New("the action was cut off before it ended")
+
+// Action returns the turn's JSON action (or REVIEW's array): the text after
+// the answer header the grammar started with, checked to be one complete
+// JSON value. It never returns a truncated action.
+func (r TurnResult) Action() ([]byte, error) {
+	if r.Truncated {
+		return nil, ErrTruncated
+	}
+	text := r.Last().Text
+	if !r.lazy {
+		if t := strings.TrimSpace(text); json.Valid([]byte(t)) {
+			return []byte(t), nil
+		}
+		return nil, fmt.Errorf("the turn's output is not one JSON value: %.200q", text)
+	}
+	// The grammar starts at the first trigger after which the rest is one
+	// JSON value. A trigger may also appear earlier, inside the thinking,
+	// or later, inside the action's strings.
+	for i := 0; i < len(text); i++ {
+		for _, trig := range r.triggers {
+			if !strings.HasPrefix(text[i:], trig) {
+				continue
+			}
+			rest := text[i+len(trig):]
+			if trig == constrainTag {
+				rest = ctypeRE.ReplaceAllString(rest, "")
+			}
+			if t := strings.TrimSpace(rest); json.Valid([]byte(t)) {
+				return []byte(t), nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("no trigger is followed by one JSON value: %.200q", text)
+}
+
+// ctypeRE is Harmony's optional content type after <|constrain|>.
+var ctypeRE = regexp.MustCompile(`^[a-zA-Z]{1,8}<\|message\|>`)
 
 // request builds one grammar request: lazy, with the budget fields, for a
 // thinking turn in one request; from token 0 otherwise.
@@ -356,7 +413,7 @@ func (p ThinkProfile) RunTurn(ctx context.Context, c Requester, prompt []int, s 
 		return tr, p.send(ctx, c, prompt, s, onDelta, &tr)
 	}
 	if !p.ClientBudget {
-		return tr, p.send(ctx, c, prompt, s, onDelta, &tr)
+		return p.guarded(ctx, c, prompt, s, onDelta)
 	}
 
 	// Client-side budget. Phase 1: <think> prefilled, no grammar, stop at
@@ -401,6 +458,68 @@ func (p ThinkProfile) RunTurn(ctx context.Context, c Requester, prompt []int, s 
 	return tr, p.send(ctx, c, prompt, s2, onDelta, &tr)
 }
 
+// guarded sends a lazy thinking request under the unarmed start-tag guard:
+// if neither the start tag nor a trigger shows within GuardTokens generated
+// tokens, the budget and the grammar are both unarmed, so the request is
+// abandoned and the turn retried once as a zero-think turn. A "{" does not
+// count; it also starts unconstrained answers. A reply that ends sooner
+// without arming is retried the same way. The retry never prefills the
+// start tag, which would arm nothing.
+func (p ThinkProfile) guarded(ctx context.Context, c Requester, prompt []int, s TurnSpec, onDelta func(Delta) error) (TurnResult, error) {
+	var (
+		tr     TurnResult
+		text   strings.Builder
+		n      int
+		fired  bool
+		passed bool
+	)
+	guard := func(d Delta) error {
+		if !passed && d.Progress == nil {
+			n += len(d.Tokens)
+			text.WriteString(d.Content)
+			if p.armed(text.String()) {
+				passed = true
+			} else if n >= GuardTokens {
+				fired = true
+				return ErrStopStream
+			}
+		}
+		if onDelta != nil {
+			return onDelta(d)
+		}
+		return nil
+	}
+	if err := p.send(ctx, c, prompt, s, guard, &tr); err != nil {
+		return tr, err
+	}
+	// A reply that ended unarmed inside the first GuardTokens tokens was
+	// just as unconstrained.
+	if !fired && !passed && !p.armed(tr.Last().Text) {
+		fired = true
+	}
+	if !fired {
+		return tr, nil
+	}
+	unarmed := tr.Last()
+	s.Think = 0
+	retry, err := p.RunTurn(ctx, c, prompt, s, onDelta)
+	retry.Unarmed = &unarmed
+	return retry, err
+}
+
+// armed reports whether text holds the start tag or a trigger.
+func (p ThinkProfile) armed(text string) bool {
+	if strings.Contains(text, p.StartTag) {
+		return true
+	}
+	for _, t := range p.Triggers {
+		if strings.Contains(text, t.Value) {
+			return true
+		}
+	}
+	return false
+}
+
 // send makes one grammar request after prompt and the turn's tokens so far.
 func (p ThinkProfile) send(ctx context.Context, c Requester, prompt []int, s TurnSpec, onDelta func(Delta) error, tr *TurnResult) error {
 	req, err := p.request(concat(prompt, tr.Tokens), s)
@@ -413,6 +532,14 @@ func (p ThinkProfile) send(ctx context.Context, c Requester, prompt []int, s Tur
 	}
 	tr.Requests = append(tr.Requests, res)
 	tr.Tokens = append(tr.Tokens, res.Tokens...)
+	tr.lazy, _ = req.Fields["grammar_lazy"].(bool)
+	tr.triggers = nil
+	if tr.lazy {
+		for _, t := range p.Triggers {
+			tr.triggers = append(tr.triggers, t.Value)
+		}
+	}
+	tr.Truncated = res.StopType == "limit" || res.CutMidChar
 	return nil
 }
 

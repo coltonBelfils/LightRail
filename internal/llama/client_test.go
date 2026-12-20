@@ -100,21 +100,29 @@ type fakeServer struct {
 	tokenized map[string][]int
 	body      map[string]any
 	tokenize  []map[string]any
-	closed    chan struct{} // closed when the client hangs up mid-stream
-	hold      bool          // after the chunks, wait for the client to hang up
+	closed    chan struct{}       // closed when the client hangs up mid-stream
+	hold      bool                // after the chunks, wait for the client to hang up
+	queue     [][]json.RawMessage // if set, each /completion takes the next
+	bodies    []map[string]any    // every /completion body
 }
 
 func newFakeServer(t *testing.T, chunks []json.RawMessage) *fakeServer {
 	fs := &fakeServer{chunks: chunks, closed: make(chan struct{}), tokenized: map[string][]int{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /completion", func(w http.ResponseWriter, r *http.Request) {
+		fs.body = nil // a fresh map: Decode would merge into the last one
 		if err := json.NewDecoder(r.Body).Decode(&fs.body); err != nil {
 			http.Error(w, err.Error(), 400)
 			return
 		}
+		fs.bodies = append(fs.bodies, fs.body)
+		chunks := fs.chunks
+		if len(fs.queue) > 0 {
+			chunks, fs.queue = fs.queue[0], fs.queue[1:]
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		fl := w.(http.Flusher)
-		for _, ch := range fs.chunks {
+		for _, ch := range chunks {
 			if _, err := fmt.Fprintf(w, "data: %s\n\n", ch); err != nil {
 				break
 			}
@@ -123,7 +131,11 @@ func newFakeServer(t *testing.T, chunks []json.RawMessage) *fakeServer {
 		if fs.hold {
 			select {
 			case <-r.Context().Done():
-				close(fs.closed)
+				select {
+				case <-fs.closed:
+				default:
+					close(fs.closed)
+				}
 			case <-time.After(5 * time.Second):
 			}
 		}

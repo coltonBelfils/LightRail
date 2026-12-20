@@ -201,7 +201,11 @@ func TestTurnRequests(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := &fakeRequester{fakeVocab: newFakeVocab(), replies: []fakeReply{{`{"tool": "rollback_attempt", "args": {}}`, "eos"}}}
+			reply := `{"tool": "rollback_attempt", "args": {}}`
+			if c.profile.Thinking() && c.spec.Think != 0 {
+				reply = c.profile.StartTag + "fine" + c.profile.EndTags[0] + reply
+			}
+			f := &fakeRequester{fakeVocab: newFakeVocab(), replies: []fakeReply{{reply, "eos"}}}
 			tr, err := c.profile.RunTurn(context.Background(), f, prompt, c.spec, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -230,8 +234,11 @@ func TestTurnRequests(t *testing.T) {
 					t.Error("a zero-think turn sent triggers")
 				}
 			}
-			if !strings.HasPrefix(f.detok(tr.Tokens), c.prefill) || len(tr.Requests) != 1 || tr.Forced {
+			if !strings.HasPrefix(f.detok(tr.Tokens), c.prefill) || len(tr.Requests) != 1 || tr.Forced || tr.Unarmed != nil {
 				t.Errorf("turn %+v", tr)
+			}
+			if a, err := tr.Action(); err != nil || string(a) != `{"tool": "rollback_attempt", "args": {}}` {
+				t.Errorf("action %s, %v", a, err)
 			}
 		})
 	}
@@ -374,5 +381,184 @@ func TestStopStreamKeepsWhatArrived(t *testing.T) {
 	})
 	if err != nil || !slices.Equal(res.Tokens, []int{1, 2}) || res.StopType != StopClient || res.Text != "a</think>" {
 		t.Errorf("%+v %v", res, err)
+	}
+}
+
+// zeroThinkReply is a server's answer to the guard's zero-think retry.
+var zeroThinkReply = raw(
+	`{"content":"{\"tool\": \"rollback_attempt\", \"args\": {}}","tokens":[77],"stop":false,"tokens_predicted":1}`,
+	`{"content":"","tokens":[],"stop":true,"stop_type":"eos","tokens_predicted":1}`,
+)
+
+// The Layer 0 captures where the guard fired: the request is abandoned at
+// token 16 and the turn retried once as zero-think, keeping nothing of the
+// first request.
+func TestGuardAbortsUnarmedCaptures(t *testing.T) {
+	for _, c := range []struct {
+		fixture string
+		profile ThinkProfile
+	}{
+		{"glm-unarmed-guarded", ThinkTag}, // GLM as a <think> model that never wrote <think>
+		{"gpt-oss-skip-analysis-unarmed", Harmony},
+	} {
+		t.Run(c.fixture, func(t *testing.T) {
+			fx := loadFixture(t, c.fixture)
+			fs := newFakeServer(t, nil)
+			fs.queue = [][]json.RawMessage{fx.chunks, zeroThinkReply}
+			fs.hold = true
+			client := NewClient(fs.URL, fx.eog)
+			prompt := []int{1, 2, 3}
+			tr, err := c.profile.RunTurn(context.Background(), client, prompt, TurnSpec{Phase: PhaseAct, Think: 250, Action: 2048}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tr.Unarmed == nil || !slices.Equal(tr.Unarmed.Tokens, fx.expect[:GuardTokens]) {
+				t.Fatalf("unarmed %+v, want the capture's first %d tokens", tr.Unarmed, GuardTokens)
+			}
+			if len(fs.bodies) != 2 || len(tr.Requests) != 1 {
+				t.Fatalf("%d requests sent, %d kept", len(fs.bodies), len(tr.Requests))
+			}
+			first, retry := fs.bodies[0], fs.bodies[1]
+			if first["grammar_lazy"] != true || retry["grammar_lazy"] != false {
+				t.Errorf("lazy: first %v, retry %v", first["grammar_lazy"], retry["grammar_lazy"])
+			}
+			for _, k := range []string{"grammar_triggers", "reasoning_budget_tokens", "reasoning_budget_start_tag"} {
+				if _, ok := retry[k]; ok {
+					t.Errorf("the retry sent %s", k)
+				}
+			}
+			closed, _ := client.TokenizeTrusted(context.Background(), c.profile.ClosedThink())
+			wantPrompt := append(slices.Clone(prompt), closed...)
+			if got := intsOf(retry["prompt"]); !slices.Equal(got, wantPrompt) {
+				t.Errorf("retry prompt %v, want %v (never the start tag alone)", got, wantPrompt)
+			}
+			if !slices.Equal(tr.Tokens, append(closed, 77)) {
+				t.Errorf("turn tokens %v", tr.Tokens)
+			}
+			if a, err := tr.Action(); err != nil || string(a) != `{"tool": "rollback_attempt", "args": {}}` {
+				t.Errorf("action %s, %v", a, err)
+			}
+		})
+	}
+}
+
+func intsOf(v any) []int {
+	var out []int
+	for _, x := range v.([]any) {
+		out = append(out, int(x.(float64)))
+	}
+	return out
+}
+
+// The armed capture runs to the end, and its action follows
+// <|constrain|>json<|message|>.
+func TestGuardPassesArmedCapture(t *testing.T) {
+	fx := loadFixture(t, "gpt-oss-constrain-caught")
+	fs := newFakeServer(t, fx.chunks)
+	tr, err := Harmony.RunTurn(context.Background(), NewClient(fs.URL, fx.eog), []int{1}, TurnSpec{Phase: PhaseAct, Think: 250, Action: 2048}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.Unarmed != nil || len(fs.bodies) != 1 || tr.Truncated {
+		t.Fatalf("%+v", tr)
+	}
+	a, err := tr.Action()
+	if err != nil || !strings.HasPrefix(string(a), "{") {
+		t.Errorf("action %s, %v (text %q)", a, err, tr.Last().Text)
+	}
+}
+
+func chunkStream(pieces ...string) []json.RawMessage {
+	var out []json.RawMessage
+	for i, p := range pieces {
+		b, _ := json.Marshal(map[string]any{"content": p, "tokens": []int{100 + i}, "stop": false, "tokens_predicted": i + 1})
+		out = append(out, b)
+	}
+	return out
+}
+
+func stopChunk(stopType string, predicted int) json.RawMessage {
+	b, _ := json.Marshal(map[string]any{"content": "", "tokens": []int{}, "stop": true, "stop_type": stopType, "tokens_predicted": predicted})
+	return b
+}
+
+// A "{" in the first 16 tokens is not a start tag or a trigger.
+func TestGuardIgnoresBrace(t *testing.T) {
+	pieces := []string{"{", `"`, "tool", `"`, ":"}
+	for len(pieces) < 20 {
+		pieces = append(pieces, " x")
+	}
+	fs := newFakeServer(t, nil)
+	fs.queue = [][]json.RawMessage{chunkStream(pieces...), zeroThinkReply}
+	fs.hold = true
+	tr, err := ThinkTag.RunTurn(context.Background(), NewClient(fs.URL, nil), []int{1}, TurnSpec{Phase: PhaseAct, Think: 250, Action: 2048}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.Unarmed == nil || len(tr.Unarmed.Tokens) != GuardTokens || len(fs.bodies) != 2 {
+		t.Errorf("unarmed %+v, %d requests", tr.Unarmed, len(fs.bodies))
+	}
+}
+
+// A start tag or trigger in time lets the request run; a short unarmed
+// reply is retried like a long one.
+func TestGuardEdges(t *testing.T) {
+	late := []string{}
+	for range GuardTokens - 1 {
+		late = append(late, "a")
+	}
+	late = append(late, "</think>", `{"tool": "rollback_attempt", "args": {}}`)
+	fs := newFakeServer(t, append(chunkStream(late...), stopChunk("eos", len(late))))
+	tr, err := ThinkTag.RunTurn(context.Background(), NewClient(fs.URL, nil), []int{1}, TurnSpec{Phase: PhaseAct, Think: 250, Action: 2048}, nil)
+	if err != nil || tr.Unarmed != nil || len(fs.bodies) != 1 {
+		t.Fatalf("trigger at token 16: %+v %v", tr, err)
+	}
+	if a, err := tr.Action(); err != nil || string(a) != `{"tool": "rollback_attempt", "args": {}}` {
+		t.Errorf("action %s, %v", a, err)
+	}
+
+	short := newFakeServer(t, nil)
+	short.queue = [][]json.RawMessage{append(chunkStream("Sure", "!"), stopChunk("eos", 2)), zeroThinkReply}
+	tr, err = Harmony.RunTurn(context.Background(), NewClient(short.URL, nil), []int{1}, TurnSpec{Phase: PhaseAct, Think: 250, Action: 2048}, nil)
+	if err != nil || tr.Unarmed == nil || len(short.bodies) != 2 {
+		t.Errorf("short unarmed reply: %+v %v", tr, err)
+	}
+
+	// Non-lazy requests have no guard.
+	plain := newFakeServer(t, append(chunkStream(late...), stopChunk("eos", len(late))))
+	if tr, err := NonThinking.RunTurn(context.Background(), NewClient(plain.URL, nil), []int{1}, TurnSpec{Phase: PhaseAct, Action: 2048}, nil); err != nil || tr.Unarmed != nil {
+		t.Errorf("non-thinking: %+v %v", tr, err)
+	}
+}
+
+// An action cut off at n_predict or inside a character is reported as
+// truncated and never returned as an action.
+func TestTruncatedTurns(t *testing.T) {
+	cut := chunkStream(`{"tool": "edit", "args": {"op": "create", "path": "a.go", "content": "pack`)
+	for _, stream := range [][]json.RawMessage{
+		append(slices.Clone(cut), stopChunk("limit", 1)),
+		append(slices.Clone(cut), stopChunk("eos", 3)), // two IDs never sent: cut mid-character
+	} {
+		fs := newFakeServer(t, stream)
+		tr, err := NonThinking.RunTurn(context.Background(), NewClient(fs.URL, nil), []int{1}, TurnSpec{Phase: PhaseAct, Action: 2048}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !tr.Truncated {
+			t.Errorf("not truncated: %+v", tr.Last())
+		}
+		if a, err := tr.Action(); !errors.Is(err, ErrTruncated) || a != nil {
+			t.Errorf("action %s, err %v", a, err)
+		}
+	}
+	// A complete action is not truncated, whatever came before it.
+	ok := chunkStream("<|channel|>analysis<|message|>x<|constrain|>", "json<|message|>", ` {"tool": "rollback_attempt", "args": {}}`)
+	fs := newFakeServer(t, append(ok, stopChunk("eos", 3)))
+	tr, err := Harmony.RunTurn(context.Background(), NewClient(fs.URL, nil), []int{1}, TurnSpec{Phase: PhaseAct, Think: 250, Action: 2048}, nil)
+	if err != nil || tr.Truncated {
+		t.Fatalf("%+v %v", tr, err)
+	}
+	if a, err := tr.Action(); err != nil || string(a) != `{"tool": "rollback_attempt", "args": {}}` {
+		t.Errorf("action %s, %v", a, err)
 	}
 }
