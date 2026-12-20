@@ -30,6 +30,7 @@ type ServerOptions struct {
 	Cache                            CacheSettings // empty fields: §4.1's q8_0 and on
 	Checkpoints                      string        // --ctx-checkpoints; empty: §4.1's 2
 	Extra                            []string      // e.g. --swa-full; never a flag set above
+	Spec                             []string      // speculative flags; empty: §4.1's --spec-type none
 	CgroupDir                        string        // start llama-server in this cgroup (CLONE_INTO_CGROUP, §9.3)
 }
 
@@ -94,7 +95,11 @@ func NewServer(modelPath, logPath string, o ServerOptions) (*Server, error) {
 		"--cache-ram", "0",
 		"--ctx-checkpoints", checkpoints,
 		"--slot-save-path", kvSlotsDir,
-		"--spec-type", "none",
+	}
+	if len(o.Spec) > 0 {
+		args = append(args, o.Spec...)
+	} else {
+		args = append(args, "--spec-type", "none")
 	}
 	if c.UBatch > 0 {
 		args = append(args, "-ub", strconv.Itoa(c.UBatch))

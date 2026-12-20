@@ -1,0 +1,22 @@
+none             rename     gen  344 at  5.47 tok/s | draft    0/0    | grammar true  old true  forced false
+none             add-method gen  149 at  5.45 tok/s | draft    0/0    | grammar true  old true  forced false
+none             new-test   gen  231 at  5.04 tok/s | draft    0/0    | grammar true  old true  forced false
+ngram-cache      rename     gen  344 at  3.71 tok/s | draft  224/501  | grammar true  old true  forced false
+ngram-cache      add-method gen  146 at  3.76 tok/s | draft   89/200  | grammar true  old true  forced false
+ngram-cache      new-test   gen  226 at  2.67 tok/s | draft   85/385  | grammar true  old true  forced false
+ngram-simple     rename     gen  344 at  4.72 tok/s | draft  145/384  | grammar true  old true  forced false
+ngram-simple     add-method gen  146 at  5.37 tok/s | draft   20/37   | grammar true  old true  forced false
+ngram-simple     new-test   gen  231 at  4.70 tok/s | draft    2/26   | grammar true  old true  forced false
+ngram-mod        rename     gen  344 at  4.50 tok/s | draft   77/320  | grammar true  old true  forced false
+ngram-mod        add-method gen  149 at  4.11 tok/s | draft   10/128  | grammar true  old true  forced false
+ngram-mod        new-test   gen  231 at  5.05 tok/s | draft    0/0    | grammar true  old true  forced false
+ngram-mod-short  rename     gen  344 at  5.22 tok/s | draft   74/128  | grammar true  old true  forced false
+ngram-mod-short  add-method gen  145 at  5.07 tok/s | draft   11/32   | grammar true  old true  forced false
+ngram-mod-short  new-test   gen  231 at  5.06 tok/s | draft    0/0    | grammar true  old true  forced false
+
+mode             tasks prompt tok/s    gen tok/s    draft acc/n  grammar
+none                 3        16.77         5.32       0/0          3/3
+ngram-cache          3        16.81         3.31     398/1086       3/3
+ngram-simple         3        16.85         4.83     167/447        3/3
+ngram-mod            3        16.78         4.57      87/448        3/3
+ngram-mod-short      3        16.77         5.13      85/160        3/3

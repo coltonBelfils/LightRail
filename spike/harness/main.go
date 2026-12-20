@@ -68,6 +68,13 @@
 //
 //	spike/q4-run.sh lr-q4-qwen -memprobe -model qwen3-coder -context LIGHTRAIL_SPEC.md -chunk-bytes 12000
 //
+// Speed check (§13 item 0.5, Question 5): -speed restarts llama-server for
+// each -modes entry (--spec-type), keeps it generating for -warmup (first
+// mode) or -rewarm, then times three edit actions under an edit grammar
+// and the ACT reasoning budget, logging CPU clock and temperature:
+//
+//	go run ./spike/harness -model qwen3-coder -out ~/spike/logs/q5 -speed -action 1024
+//
 // A profile's cache settings replace §4.1's (qwen3-coder: flash attention
 // off, f16 V cache, -ub 128), and -fa, -ctk, -ctv and -ub override the
 // profile. Each flag is passed once: llama-server deprecates repeats. For
@@ -133,6 +140,11 @@ func run() error {
 	memprobe := flag.Bool("memprobe", false, "Question 4: peak memory at full context with a 768 MiB sandbox command (run in a delegated unit; see memprobe.go)")
 	sandboxMiB := flag.Int("sandbox-mib", 768, "-memprobe: the helper's cgroup memory.max, which it fills")
 	hold := flag.Duration("hold", time.Minute, "-memprobe: how long the first helper holds its memory")
+	speed := flag.Bool("speed", false, "Question 5: heat-soaked speeds per --spec-type (see speed.go)")
+	modes := flag.String("modes", "none,ngram-cache,ngram-simple,ngram-mod,ngram-mod-short", "-speed: speculative modes, in order")
+	warmup := flag.Duration("warmup", 5*time.Minute, "-speed: continuous generation before the first mode")
+	rewarm := flag.Duration("rewarm", time.Minute, "-speed: continuous generation after each restart")
+	rescore := flag.String("rescore", "", "-speed: re-check the edits in this .speed.jsonl, then exit")
 	touchMiB := flag.Int("touch-mib", 0, "internal: run as -memprobe's helper")
 	flag.Func("server-arg", "extra llama-server flag, repeatable (e.g. -server-arg=--swa-full)", func(v string) error {
 		o.Extra = append(o.Extra, v)
@@ -200,6 +212,35 @@ func run() error {
 			return err
 		}
 		fmt.Printf("healthy after %.0f s\n", took.Seconds())
+		return nil
+	}
+	if *rescore != "" {
+		return rescoreSpeed(p, *rescore)
+	}
+	if *speed {
+		if *url != "" {
+			return fmt.Errorf("-speed restarts llama-server per mode, so it cannot use -url")
+		}
+		ms, err := specModesFrom(*modes)
+		if err != nil {
+			return err
+		}
+		speedLog, err := os.Create(stem + ".speed.jsonl")
+		if err != nil {
+			return err
+		}
+		defer speedLog.Close()
+		chunkLog, err := os.Create(stem + ".chunks.jsonl")
+		if err != nil {
+			return err
+		}
+		defer chunkLog.Close()
+		r := &speedRun{client: client, profile: p, opts: o, stem: stem, modes: ms,
+			warmup: *warmup, rewarm: *rewarm, think: *think, action: *action, log: speedLog, chunkLg: chunkLog}
+		if err := r.run(ctx); err != nil {
+			return err
+		}
+		fmt.Printf("wrote %s.speed.jsonl and .heat.jsonl\n", stem)
 		return nil
 	}
 	if *memprobe {

@@ -89,6 +89,8 @@ type Timings struct {
 	PredictedN         int     `json:"predicted_n"`
 	PredictedMS        float64 `json:"predicted_ms"`
 	PredictedPerSecond float64 `json:"predicted_per_second"`
+	DraftN             int     `json:"draft_n"`          // speculative: drafted tokens
+	DraftAccepted      int     `json:"draft_n_accepted"` // speculative: drafted tokens accepted
 }
 
 // Chunk is one streamed /completion event.

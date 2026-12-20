@@ -1,0 +1,22 @@
+none             rename     gen  607 at  5.78 tok/s | draft    0/0    | grammar true  old true  forced true
+none             add-method gen  336 at  5.84 tok/s | draft    0/0    | grammar true  old true  forced false
+none             new-test   gen  225 at  5.50 tok/s | draft    0/0    | grammar true  old true  forced false
+ngram-cache      rename     gen  599 at  5.84 tok/s | draft  405/871  | grammar true  old true  forced true
+ngram-cache      add-method gen  335 at  4.64 tok/s | draft  166/561  | grammar true  old false forced false
+ngram-cache      new-test   gen  225 at  3.25 tok/s | draft   57/448  | grammar true  old true  forced false
+ngram-simple     rename     gen  601 at  5.54 tok/s | draft  296/672  | grammar true  old true  forced true
+ngram-simple     add-method gen  425 at  5.00 tok/s | draft   39/229  | grammar true  old true  forced true
+ngram-simple     new-test   gen  225 at  5.49 tok/s | draft    0/0    | grammar true  old true  forced false
+ngram-mod        rename     gen  607 at  5.50 tok/s | draft  201/576  | grammar true  old true  forced true
+ngram-mod        add-method gen  425 at  5.14 tok/s | draft   20/192  | grammar true  old true  forced true
+ngram-mod        new-test   gen  225 at  5.48 tok/s | draft    0/0    | grammar true  old true  forced false
+ngram-mod-short  rename     gen  601 at  6.51 tok/s | draft  189/256  | grammar true  old true  forced true
+ngram-mod-short  add-method gen  351 at  5.83 tok/s | draft   14/32   | grammar true  old true  forced false
+ngram-mod-short  new-test   gen  225 at  5.52 tok/s | draft    0/0    | grammar true  old true  forced false
+
+mode             tasks prompt tok/s    gen tok/s    draft acc/n  grammar
+none                 3        17.90         5.74       0/0          3/3
+ngram-cache          3        17.87         4.75     628/1880       3/3
+ngram-simple         3        17.92         5.34     335/901        3/3
+ngram-mod            3        17.89         5.37     221/768        3/3
+ngram-mod-short      3        17.93         6.09     203/288        3/3

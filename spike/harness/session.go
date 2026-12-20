@@ -410,6 +410,8 @@ type Turn struct {
 	PredictedMS        float64    `json:"predicted_ms"`
 	PromptPerSecond    float64    `json:"prompt_per_second"`
 	PredictedPerSecond float64    `json:"predicted_per_second"`
+	DraftN             int        `json:"draft_n,omitempty"`
+	DraftAccepted      int        `json:"draft_n_accepted,omitempty"`
 	WallS              float64    `json:"wall_s"`
 	Host               *HostStats `json:"host,omitempty"` // set by main after the turn
 	Chunks             int        `json:"chunks"`
@@ -496,6 +498,7 @@ func (s *Session) Generate(ctx context.Context, turn, think, action int) (Turn, 
 		StopType: c.final.StopType, Truncated: c.final.StopType == "limit",
 		PromptMS: tm.PromptMS, PredictedMS: tm.PredictedMS,
 		PromptPerSecond: tm.PromptPerSecond, PredictedPerSecond: tm.PredictedPerSecond,
+		DraftN: tm.DraftN, DraftAccepted: tm.DraftAccepted,
 		WallS: float64(wall.Milliseconds()) / 1000, Chunks: c.chunks,
 		Tokens: got, Text: c.text.String(),
 	}, nil
