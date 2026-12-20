@@ -72,7 +72,7 @@ func TestScanLeaksOnTheChosenModels(t *testing.T) {
 	}
 }
 
-func startTokenizerServer(t *testing.T, model string) *Client {
+func startTokenizerServer(t *testing.T, model string, extra ...string) *Client {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -80,8 +80,9 @@ func startTokenizerServer(t *testing.T, model string) *Client {
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
-	cmd := exec.Command(config.Default().Llama.Bin, "-m", model, "--host", "127.0.0.1",
-		"--port", fmt.Sprint(port), "-c", "512", "--parallel", "1", "-t", "2", "--no-warmup")
+	args := append([]string{"-m", model, "--host", "127.0.0.1", "--port", fmt.Sprint(port),
+		"-c", "512", "--parallel", "1", "-t", "2", "--no-warmup"}, extra...)
+	cmd := exec.Command(config.Default().Llama.Bin, args...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

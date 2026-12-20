@@ -209,6 +209,7 @@ CREATE TABLE kv_files (
     swa_full            INTEGER NOT NULL DEFAULT 0,
     prefix_hash         TEXT NOT NULL,
     n_tokens            INTEGER NOT NULL,
+    byte_size           INTEGER NOT NULL, -- n_written at save; checked before restore
     created_at          TEXT NOT NULL
 );
 
