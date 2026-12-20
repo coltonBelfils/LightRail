@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -15,14 +16,20 @@ const budgetMessage = "\n[Budget reached: commit to a concrete action now.]"
 // Profile holds the initial §4.4 values for one model, to be confirmed by the
 // spike.
 type Profile struct {
-	File      string
-	Family    string // "chatml" or "harmony"
-	Thinking  bool
-	StartTag  string
-	EndTags   []string
-	Trigger   string
-	Preserved []string
-	Sampling  map[string]any
+	File     string
+	Family   string // "chatml" or "harmony"
+	Thinking bool
+	StartTag string
+	EndTags  []string
+	Trigger  string
+	// Triggers, when set, replaces Trigger in grammar_triggers; Header is
+	// then the GBNF that root starts with, accepting any of them, and
+	// HeaderRules defines its rules (gpt-oss-dual, Question 3b).
+	Triggers    []string
+	Header      string
+	HeaderRules string
+	Preserved   []string
+	Sampling    map[string]any
 	// Cache overrides ServerOptions' cache settings when set.
 	Cache CacheSettings
 }
@@ -37,6 +44,20 @@ var profiles = map[string]Profile{
 		// this CPU, and with it off the V cache must be f16.
 		Cache: CacheSettings{FlashAttn: "off", TypeK: "q8_0", TypeV: "f16", UBatch: 128},
 	},
+	"glm": {
+		// GLM-4.7-Flash, a <think> model, for Question 3b's <think> family.
+		// §4.1's cache defaults (flash attention on, q8_0): with it off, GLM
+		// needs f16 for both K and V (LTRL-64).
+		File:      "GLM-4.7-Flash-UD-IQ3_XXS.gguf",
+		Family:    "glm",
+		Thinking:  true,
+		StartTag:  "<think>",
+		EndTags:   []string{"</think>"},
+		Trigger:   "</think>",
+		Preserved: []string{"<think>", "</think>"},
+		// Moderate sampling: GLM is used here only for the <think> mechanics.
+		Sampling: map[string]any{"temperature": 0.7, "top_p": 1.0},
+	},
 	"gpt-oss": {
 		File:      "gpt-oss-20b-mxfp4.gguf",
 		Family:    "harmony",
@@ -46,6 +67,49 @@ var profiles = map[string]Profile{
 		Trigger:   "<|channel|>final<|message|>",
 		Preserved: []string{"<|start|>", "<|end|>", "<|channel|>", "<|message|>"},
 		// gpt-oss-coder's Modelfile settings (§4.2).
+		Sampling: map[string]any{"temperature": 0.2, "top_p": 0.95, "top_k": 40,
+			"repeat_penalty": 1.1, "repeat_last_n": 128},
+	},
+	// gpt-oss-dual: gpt-oss with a second end tag and trigger for the header
+	// it writes when it labels a JSON answer, "<|channel|>final
+	// <|constrain|>json<|message|>" (or JSON, or no <|message|> at all).
+	// Question 3b found the single trigger missed half of all turns.
+	"gpt-oss-dual": {
+		File:     "gpt-oss-20b-mxfp4.gguf",
+		Family:   "harmony",
+		Thinking: true,
+		StartTag: "<|channel|>analysis<|message|>",
+		EndTags: []string{
+			"<|end|><|start|>assistant<|channel|>final<|message|>",
+			"<|end|><|start|>assistant<|channel|>final <|constrain|>",
+		},
+		Trigger:     "<|channel|>final<|message|>",
+		Triggers:    []string{"<|channel|>final<|message|>", "<|channel|>final <|constrain|>"},
+		Header:      `("<|channel|>final<|message|>" | "<|channel|>final <|constrain|>" ctype?)`,
+		HeaderRules: "ctype ::= [a-zA-Z]{1,8} \"<|message|>\"\n",
+		Preserved:   []string{"<|start|>", "<|end|>", "<|channel|>", "<|message|>", "<|constrain|>"},
+		Sampling: map[string]any{"temperature": 0.2, "top_p": 0.95, "top_k": 40,
+			"repeat_penalty": 1.1, "repeat_last_n": 128},
+	},
+	// gpt-oss-constrain: like gpt-oss-dual, but the second end tag and
+	// trigger are <|constrain|> alone, which also covers the answer sent as
+	// "<|channel|>commentary to=assistant <|constrain|>json<|message|>"
+	// (Question 3b, second round). <|constrain|> is not in the forced
+	// sequence, so it cannot end forcing early.
+	"gpt-oss-constrain": {
+		File:     "gpt-oss-20b-mxfp4.gguf",
+		Family:   "harmony",
+		Thinking: true,
+		StartTag: "<|channel|>analysis<|message|>",
+		EndTags: []string{
+			"<|end|><|start|>assistant<|channel|>final<|message|>",
+			"<|constrain|>",
+		},
+		Trigger:     "<|channel|>final<|message|>",
+		Triggers:    []string{"<|channel|>final<|message|>", "<|constrain|>"},
+		Header:      `("<|channel|>final<|message|>" | "<|constrain|>" ctype?)`,
+		HeaderRules: "ctype ::= [a-zA-Z]{1,8} \"<|message|>\"\n",
+		Preserved:   []string{"<|start|>", "<|end|>", "<|channel|>", "<|message|>", "<|constrain|>"},
 		Sampling: map[string]any{"temperature": 0.2, "top_p": 0.95, "top_k": 40,
 			"repeat_penalty": 1.1, "repeat_last_n": 128},
 	},
@@ -86,9 +150,25 @@ char ::= [^"\\\x7F\x00-\x1F] | "\\" (["\\/bnfrt] | "u" [0-9a-fA-F]{4})
 ws ::= [ \t\n]{0,2}
 `
 
+func (p Profile) triggers() []string {
+	if len(p.Triggers) > 0 {
+		return p.Triggers
+	}
+	return []string{p.Trigger}
+}
+
+// header is the GBNF that a lazy grammar's root starts with: the trigger
+// that llama-server replays into the grammar.
+func (p Profile) header() string {
+	if p.Header != "" {
+		return p.Header
+	}
+	return strconv.Quote(p.Trigger)
+}
+
 func grammarFor(p Profile) string {
 	if p.Thinking {
-		return "root ::= " + strconv.Quote(p.Trigger) + " ws action\n" + actionGBNF
+		return "root ::= " + p.header() + " ws action\n" + p.HeaderRules + actionGBNF
 	}
 	return "root ::= ws action\n" + actionGBNF
 }
@@ -102,6 +182,12 @@ type Session struct {
 	Free bool
 	// Safe, when set, tokenizes untrusted text (-safe).
 	Safe *SafeTokenizer
+	// Edit, when set, changes each request body before it is sent
+	// (-thinkcap probes).
+	Edit func(body map[string]any)
+	// Guard, when set, sees the generated IDs and text after each chunk; true
+	// abandons the request (§4.4's unarmed start-tag guard).
+	Guard func(tokens []int, text string) bool
 	// NPredict, when positive, replaces the request's n_predict, to force a
 	// truncated turn (-rewind-at).
 	NPredict int
@@ -117,8 +203,11 @@ type Session struct {
 func NewSession(ctx context.Context, client *Client, p Profile, chunkLog io.Writer) (*Session, error) {
 	s := &Session{System: systemText, client: client, profile: p, chunkLog: chunkLog, eog: map[int]bool{}}
 	eog := []string{"<|im_end|>"}
-	if p.Family == "harmony" {
+	switch p.Family {
+	case "harmony":
 		eog = []string{"<|return|>", "<|call|>"}
+	case "glm":
+		eog = []string{"<|user|>", "<|observation|>", "<|endoftext|>"}
 	}
 	for _, tag := range eog {
 		ids, err := client.Tokenize(ctx, tag, true)
@@ -185,6 +274,9 @@ func (s *Session) OpenConversation(ctx context.Context) error {
 			t("<|end|>"),
 		)
 	}
+	if s.profile.Family == "glm" {
+		return steps(t("[gMASK]<sop><|system|>"), u(s.System))
+	}
 	return steps(t("<|im_start|>system\n"), u(s.System), t("<|im_end|>\n"))
 }
 
@@ -194,6 +286,15 @@ func (s *Session) AddUser(ctx context.Context, text string) error {
 			func() error { return s.trusted(ctx, "<|start|>user<|message|>") },
 			func() error { return s.untrusted(ctx, text) },
 			func() error { return s.trusted(ctx, "<|end|><|start|>assistant") },
+		)
+	}
+	if s.profile.Family == "glm" {
+		// GLM's template ends the prompt with <think>; LightRail stops before
+		// it so that the budget sampler sees the model generate it (§4.4).
+		return steps(
+			func() error { return s.trusted(ctx, "<|user|>") },
+			func() error { return s.untrusted(ctx, text) },
+			func() error { return s.trusted(ctx, "<|assistant|>") },
 		)
 	}
 	return steps(
@@ -206,8 +307,11 @@ func (s *Session) AddUser(ctx context.Context, text string) error {
 // CloseAssistant appends the turn's closing delimiter. The generated EOG was
 // stripped, so the arena owns the delimiter.
 func (s *Session) CloseAssistant(ctx context.Context) error {
-	if s.profile.Family == "harmony" {
+	switch s.profile.Family {
+	case "harmony":
 		return s.trusted(ctx, "<|end|>")
+	case "glm":
+		return nil // the next message's <|user|> closes the turn; it was the EOG
 	}
 	return s.trusted(ctx, "<|im_end|>\n")
 }
@@ -234,7 +338,11 @@ func (s *Session) requestBody(ctx context.Context, think, action int) (map[strin
 		}
 		nPredict += think + len(forced)
 		if !s.Free {
-			body["grammar_triggers"] = []map[string]any{{"type": 1, "value": p.Trigger}}
+			var triggers []map[string]any
+			for _, t := range p.triggers() {
+				triggers = append(triggers, map[string]any{"type": 1, "value": t})
+			}
+			body["grammar_triggers"] = triggers
 			body["preserved_tokens"] = p.Preserved
 		}
 		body["reasoning_budget_tokens"] = think
@@ -260,6 +368,9 @@ func (s *Session) Rewind(ctx context.Context, n int) error {
 	if n > len(s.tokens) {
 		return fmt.Errorf("rewind to %d of %d tokens", n, len(s.tokens))
 	}
+	if s.profile.Family == "glm" {
+		return errors.New("rewind: no GLM framing for the notice")
+	}
 	s.tokens = s.tokens[:n]
 	if s.profile.Family == "harmony" {
 		return steps(
@@ -281,8 +392,10 @@ type Turn struct {
 	NewTokens          int        `json:"new_tokens"` // appended since the last request, previous output included
 	PromptN            int        `json:"prompt_n"`
 	CacheN             int        `json:"cache_n"`
-	ReuseOK            bool       `json:"reuse_ok"`         // prompt_n <= new_tokens + 32 (§13 item 0.1)
-	Rewind             bool       `json:"rewind,omitempty"` // the retry after a truncated turn (-rewind-at)
+	ReuseOK            bool       `json:"reuse_ok"`          // prompt_n <= new_tokens + 32 (§13 item 0.1)
+	Rewind             bool       `json:"rewind,omitempty"`  // the retry after a truncated turn (-rewind-at)
+	Aborted            bool       `json:"aborted,omitempty"` // abandoned by Guard
+	Probe              string     `json:"probe,omitempty"`   // -thinkcap: which probe
 	NPredict           int        `json:"n_predict"`
 	Step               string     `json:"step,omitempty"`     // -restore: what this request is for
 	Restored           int        `json:"restored,omitempty"` // -restore: n_restored just before it
@@ -311,6 +424,9 @@ func (s *Session) Generate(ctx context.Context, turn, think, action int) (Turn, 
 	if err != nil {
 		return Turn{}, err
 	}
+	if s.Edit != nil {
+		s.Edit(body)
+	}
 	promptLen := len(s.tokens)
 	s.sentLen = promptLen
 
@@ -336,8 +452,23 @@ func (s *Session) Generate(ctx context.Context, turn, think, action int) (Turn, 
 				return err
 			}
 		}
-		return c.add(ch)
+		if err := c.add(ch); err != nil {
+			return err
+		}
+		if s.Guard != nil && !ch.Stop && s.Guard(c.tokens, c.text.String()) {
+			return errGuard
+		}
+		return nil
 	})
+	if errors.Is(err, errGuard) {
+		// The request is abandoned: nothing is appended to the session.
+		return Turn{
+			Turn: turn, PromptLen: promptLen, NewTokens: newTokens,
+			NPredict: body["n_predict"].(int), NTokens: len(c.tokens),
+			StopType: "guard", Aborted: true, WallS: time.Since(start).Seconds(),
+			Chunks: c.chunks, Tokens: c.tokens, Text: c.text.String(),
+		}, nil
+	}
 	if err != nil {
 		return Turn{}, err
 	}
@@ -386,3 +517,6 @@ func (s *Session) Reset(n int) error {
 	s.tokens, s.sentLen = s.tokens[:n], n
 	return nil
 }
+
+// errGuard abandons a stream when Session.Guard says so.
+var errGuard = errors.New("abandoned by the guard")

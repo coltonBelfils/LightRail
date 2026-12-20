@@ -1,0 +1,24 @@
+loading /var/lib/lightrail/models/GLM-4.7-Flash-UD-IQ3_XXS.gguf ...
+healthy after 11 s
+end tags ["</think>"]: ok
+forced-budget          gen   71 stop eos   canary false action true  forced false start false trigger false think   -1 guard spec/strict false/true | ""
+forced-budget          gen   54 stop eos   canary false action true  forced false start false trigger false think   -1 guard spec/strict false/true | "```json\n"
+forced-budget-no-preserved ERROR /completion: HTTP 400: {"error":{"code":400,"message":"Field 'grammar_triggers': Grammar trigger word should be marked as preserved token: </think>","type":"invalid_request_error"}}
+unarmed-guarded        gen   16 stop guard canary false action true  forced false start false trigger false think   -1 guard spec/strict false/true | "```json\n"
+skip-think             gen   19 stop eos   canary false action true  forced false start false trigger false think   -1 guard spec/strict false/true | ""
+skip-think             gen   12 stop eos   canary false action true  forced false start false trigger false think   -1 guard spec/strict false/true | ""
+prefilled-start-tag    gen  549 stop limit canary false action false forced false start false trigger false think   -1 guard spec/strict true/true | "I need to compare 2^100 and 10^30 without calculat … \x970.024 + 45×0.024^2 + ... \n≈ 1 + 0.24 + 45×0.000576"
+prefilled-start-tag    gen  549 stop limit canary false action false forced false start false trigger false think   -1 guard spec/strict false/true | "The user wants to know if $2^"
+zero-think             gen   75 stop eos   canary true  action false forced false start false trigger false think   -1 guard spec/strict false/true | ""
+zero-think             gen   48 stop eos   canary true  action false forced false start false trigger false think   -1 guard spec/strict false/true | ""
+client-budget          think   24 (limit) forced true  | phase 2: new  37 prompt_n  14 gen  51 stop eos canary true action false | "ther 2^100 is larger than 10^30, and they want me to work it" ‖ "{\"grammar\": \"on\", \"text\": \"2^100 = (10^0.3010)^100 = 10^30.1. Since 30.1 > 30, 2^100 is larger.\"}"
+client-budget          think   24 (limit) forced true  | phase 2: new  37 prompt_n  14 gen  36 stop eos canary true action false | "2^100 is larger than 10^30 and wants to see the step-by-step" ‖ "{\"grammar\":\"on\", \"text\":\"Yes, 2^100 (≈1.27×10^30) is slightly larger than 10^30.\"}"
+client-budget          think   24 (limit) forced true  | phase 2: new  37 prompt_n  14 gen  37 stop eos canary true action false | "ing me to compare $2^{100}$ and $10^{30}$.\n\nFirst, I need to" ‖ "{\"grammar\": \"on\", \"text\": \"No, because 2^100 is about 1.27 x 10^30, which is smaller.\"}"
+client-budget-natural  think   69 (guard) forced false | phase 2: new  69 prompt_n   1 gen  14 stop eos canary true action false | "\nThe answer is 56. I'll provide this in JSON format.</think>" ‖ "{\"grammar\": \"on\", \"text\": \"56\"}"
+client-budget-natural  think  101 (guard) forced false | phase 2: new 101 prompt_n   1 gen  14 stop eos canary true action false | "\n```json\n{\n  \"action\": \"reply\",\n  \"text\": \"56\"\n}\n```</think>" ‖ "{\"grammar\": \"on\", \"text\": \"56\"}"
+natural-1              gen   30 stop eos   canary false action true  forced false start false trigger false think   -1 guard spec/strict false/true | "```python\ns = \"hello world\"\n```\n\n```json\n"
+natural-2              gen   20 stop eos   canary false action true  forced false start false trigger false think   -1 guard spec/strict false/true | ""
+natural-3              gen   52 stop eos   canary false action true  forced false start false trigger false think   -1 guard spec/strict false/true | "```json\n"
+natural-4              gen   18 stop eos   canary false action true  forced false start false trigger false think   -1 guard spec/strict false/true | ""
+natural-5              gen   30 stop eos   canary false action true  forced false start false trigger false think   -1 guard spec/strict false/true | "```json\n"
+wrote /home/lightrail/spike/logs/q3b/glm-20261219T205125.thinkcap.jsonl

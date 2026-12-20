@@ -52,6 +52,15 @@
 //	go run ./spike/harness -model gpt-oss -out ~/spike/logs/q3 -scan
 //	go run ./spike/harness -model gpt-oss -out ~/spike/logs/q3 -safe -turn-set unicode
 //
+// Think-cap check (§13 item 0.3, Question 3b): -thinkcap runs one-request
+// probes with a canary grammar that proves whether the grammar was active:
+// a forced budget, a skipped analysis or thinking block, an unarmed start
+// tag (and its guard), a prefilled start tag, zero-think turns, and the
+// trigger rate with and without a <|constrain|> ban (gpt-oss):
+//
+//	go run ./spike/harness -model gpt-oss -out ~/spike/logs/q3b -thinkcap
+//	go run ./spike/harness -model glm -out ~/spike/logs/q3b -thinkcap
+//
 // A profile's cache settings replace §4.1's (qwen3-coder: flash attention
 // off, f16 V cache, -ub 128), and -fa, -ctk, -ctv and -ub override the
 // profile. Each flag is passed once: llama-server deprecates repeats. For
@@ -112,6 +121,8 @@ func run() error {
 	scan := flag.Bool("scan", false, "Question 3a: tokenize every special token's text as untrusted text, then exit")
 	safe := flag.Bool("safe", false, "tokenize untrusted text with SafeTokenizer (Question 3a)")
 	turnSet := flag.String("turn-set", "default", "user turns: default, or unicode (emoji, CJK, quoted delimiters)")
+	thinkcap := flag.Bool("thinkcap", false, "Question 3b: run the think-cap probes (gpt-oss, glm), then exit")
+	probe := flag.String("probe", "", "-thinkcap: run only the probes whose name starts with this")
 	flag.Func("server-arg", "extra llama-server flag, repeatable (e.g. -server-arg=--swa-full)", func(v string) error {
 		o.Extra = append(o.Extra, v)
 		return nil
@@ -200,6 +211,19 @@ func run() error {
 		if vocab, err = ReadVocab(p.File); err != nil {
 			return err
 		}
+	}
+	if *thinkcap {
+		capLog, err := os.Create(stem + ".thinkcap.jsonl")
+		if err != nil {
+			return err
+		}
+		defer capLog.Close()
+		r := &thinkcapRun{client: client, profile: p, action: *action, log: capLog, chunkLog: chunkLog, only: *probe}
+		if err := r.run(ctx); err != nil {
+			return err
+		}
+		fmt.Printf("wrote %s.thinkcap.jsonl\n", stem)
+		return nil
 	}
 	if *scan {
 		scanLog, err := os.Create(stem + ".scan.jsonl")

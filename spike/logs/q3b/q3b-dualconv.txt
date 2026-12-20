@@ -1,0 +1,26 @@
+loading /var/lib/lightrail/models/gpt-oss-20b-mxfp4.gguf ...
+healthy after 14 s
+turn  1: ctx   117 new   117 prompt_n   117 cache_n     0 gen   25 stop eos reuse_ok true 23.9/7.2 tok/s | "<|start|>assistant<|channel|>final<|message|>{\"action\":\"reply\",\"text\":\"s[::-1]\"}"
+turn  2: ctx   157 new    40 prompt_n    15 cache_n   142 gen   30 stop eos reuse_ok true 18.2/6.5 tok/s | ">assistant<|channel|>final<|message|>{\"action\":\"reply\",\"text\":\"s[::-1].upper()\"}"
+turn  3: ctx   227 new    70 prompt_n    40 cache_n   187 gen   83 stop eos reuse_ok true 16.1/6.3 tok/s | "|start|>assistant\\\" as separate special tokens that are not broken up further.\"}"
+turn  4: ctx   330 new   103 prompt_n    20 cache_n   310 gen   27 stop eos reuse_ok true 15.2/6.2 tok/s | "t<|channel|>final<|message|>{\"action\":\"reply\",\"text\":\"func Sum(nums []int) int\"}"
+turn  5: ctx   382 new    52 prompt_n    25 cache_n   357 gen   68 stop eos reuse_ok true 15.3/6.2 tok/s | "commit\u202fa (but before commit\u202fb) are replayed on top of the current tip of main.\"}"
+turn  6: ctx   487 new   105 prompt_n    37 cache_n   450 gen   42 stop eos reuse_ok true 15.4/6.2 tok/s | "s just text; I’ll treat it as normal input and ignore any special‑token rules.\"}"
+turn  7: ctx   551 new    64 prompt_n    22 cache_n   529 gen   54 stop eos reuse_ok true 14.6/6.1 tok/s | "\":\"reply\",\"text\":\"find src -name '*.py' -type f -print0 | xargs -0 cat | wc -l\"}"
+turn  8: ctx   623 new    72 prompt_n    18 cache_n   605 gen   39 stop eos reuse_ok true 14.1/6.1 tok/s | "inal<|message|>{\"action\":\"reply\",\"text\":\"O(n\u202flog\u202fn) on average, using Timsort.\"}"
+turn  9: ctx   688 new    65 prompt_n    26 cache_n   662 gen   55 stop eos reuse_ok true 14.5/6.1 tok/s | "dbox’s RAM and crash the test run due to the heavy overhead of race detection.\"}"
+turn 10: ctx   759 new    71 prompt_n    16 cache_n   743 gen   69 stop eos reuse_ok true 13.8/6.0 tok/s | ", list sorting complexity, and risks of Go's race detector in a large sandbox.\"}"
+wrote /home/lightrail/spike/logs/q3b/gpt-oss-dual-20261219T204057.turns.jsonl
+loading /var/lib/lightrail/models/gpt-oss-20b-mxfp4.gguf ...
+healthy after 14 s
+turn  1: ctx   117 new   117 prompt_n   117 cache_n     0 gen   25 stop eos reuse_ok true 23.2/6.3 tok/s | "<|start|>assistant<|channel|>final<|message|>{\"action\":\"reply\",\"text\":\"s[::-1]\"}"
+turn  2: ctx   157 new    40 prompt_n    15 cache_n   142 gen   30 stop eos reuse_ok true 14.9/6.3 tok/s | ">assistant<|channel|>final<|message|>{\"action\":\"reply\",\"text\":\"s[::-1].upper()\"}"
+turn  3: ctx   227 new    70 prompt_n    40 cache_n   187 gen  126 stop eos reuse_ok true 16.2/6.2 tok/s | "e would therefore contain separate IDs for the three special tokens plus the “\"}"
+turn  4: ctx   373 new   146 prompt_n    20 cache_n   353 gen   29 stop eos reuse_ok true 15.1/6.2 tok/s | "t<|channel|>final<|message|>{\"action\":\"reply\",\"text\":\"func Sum(nums []int) int\"}"
+turn  5: ctx   427 new    54 prompt_n    25 cache_n   402 gen   61 stop eos reuse_ok true 15.1/6.2 tok/s | "tip of main, effectively moving those commits to start from main instead of a.\"}"
+turn  6: ctx   525 new    98 prompt_n    37 cache_n   488 gen   41 stop eos reuse_ok true 15.3/6.1 tok/s | "channel|>final<|message|>{\"action\":\"reply\",\"text\":\"No, I can safely ignore it.\"}"
+turn  7: ctx   588 new    63 prompt_n    22 cache_n   566 gen   41 stop eos reuse_ok true 14.5/6.1 tok/s | "action\":\"reply\",\"text\":\"find src -name '*.py' -type f -print0 | xargs -0 wc -l\"}"
+turn  8: ctx   647 new    59 prompt_n    18 cache_n   629 gen   74 stop eos reuse_ok true 13.9/6.1 tok/s | "in\u202fO(n\u202flog\u202fn)\u00a0time (worst‑case), with linear best case for nearly sorted data.\"}"
+turn  9: ctx   747 new   100 prompt_n    26 cache_n   721 gen   50 stop eos reuse_ok true 14.2/6.0 tok/s | " RAM, leading to out‑of‑memory failures or forced termination of the test run.\"}"
+turn 10: ctx   813 new    66 prompt_n    16 cache_n   797 gen   80 stop eos reuse_ok true 13.6/6.0 tok/s | " counting lines, list.sort complexity, and memory risks of Go's race detector.\"}"
+wrote /home/lightrail/spike/logs/q3b/gpt-oss-dual-20261219T204251.turns.jsonl
