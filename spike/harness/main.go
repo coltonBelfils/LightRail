@@ -42,6 +42,16 @@
 //
 //	go run ./spike/harness -model gpt-oss -out ~/spike/logs/q2 -restore -chunk-bytes 8000 -context 'internal/*/*.go'
 //
+// Token check (§13 item 0.3, Question 3a): -scan tokenizes every special
+// token's text, and some adversarial texts, as untrusted text, with
+// parse_special false and with SafeTokenizer, and exits. -safe uses
+// SafeTokenizer for a conversation's untrusted text; -turn-set unicode makes
+// the model write emoji and CJK, whose IDs the stream drops and the
+// collector repairs:
+//
+//	go run ./spike/harness -model gpt-oss -out ~/spike/logs/q3 -scan
+//	go run ./spike/harness -model gpt-oss -out ~/spike/logs/q3 -safe -turn-set unicode
+//
 // A profile's cache settings replace §4.1's (qwen3-coder: flash attention
 // off, f16 V cache, -ub 128), and -fa, -ctk, -ctv and -ub override the
 // profile. Each flag is passed once: llama-server deprecates repeats. For
@@ -99,6 +109,9 @@ func run() error {
 	rewindPredict := flag.Int("rewind-predict", 800, "n_predict of the turn -rewind-at cuts off")
 	restore := flag.Bool("restore", false, "Question 2: save and restore slot files (needs -context with 3 or more parts)")
 	preemptCtx := flag.Int("preempt-ctx", 6000, "-restore: grow the run to this many tokens before the pause-for-chat save")
+	scan := flag.Bool("scan", false, "Question 3a: tokenize every special token's text as untrusted text, then exit")
+	safe := flag.Bool("safe", false, "tokenize untrusted text with SafeTokenizer (Question 3a)")
+	turnSet := flag.String("turn-set", "default", "user turns: default, or unicode (emoji, CJK, quoted delimiters)")
 	flag.Func("server-arg", "extra llama-server flag, repeatable (e.g. -server-arg=--swa-full)", func(v string) error {
 		o.Extra = append(o.Extra, v)
 		return nil
@@ -107,6 +120,13 @@ func run() error {
 
 	p, ok := profiles[*model]
 	msgs := userTurns
+	switch *turnSet {
+	case "default":
+	case "unicode":
+		msgs = unicodeTurns
+	default:
+		return fmt.Errorf("-turn-set %q: want default or unicode", *turnSet)
+	}
 	if len(contextFiles) > 0 {
 		paths, err := expandPaths(contextFiles)
 		if err != nil {
@@ -175,9 +195,30 @@ func run() error {
 	}
 	defer chunkLog.Close()
 
+	var vocab *Vocab
+	if *scan || *safe {
+		if vocab, err = ReadVocab(p.File); err != nil {
+			return err
+		}
+	}
+	if *scan {
+		scanLog, err := os.Create(stem + ".scan.jsonl")
+		if err != nil {
+			return err
+		}
+		defer scanLog.Close()
+		if err := runScan(ctx, client, vocab, scanLog); err != nil {
+			return err
+		}
+		fmt.Printf("wrote %s.scan.jsonl\n", stem)
+		return nil
+	}
 	s, err := NewSession(ctx, client, p, chunkLog)
 	if err != nil {
 		return err
+	}
+	if *safe {
+		s.Safe = NewSafeTokenizer(client, vocab.Specials())
 	}
 	long := len(contextFiles) > 0
 	if long {

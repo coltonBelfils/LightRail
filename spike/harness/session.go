@@ -100,6 +100,8 @@ type Session struct {
 	System string
 	// Free drops the JSON action grammar, for free-text replies (-context).
 	Free bool
+	// Safe, when set, tokenizes untrusted text (-safe).
+	Safe *SafeTokenizer
 	// NPredict, when positive, replaces the request's n_predict, to force a
 	// truncated turn (-rewind-at).
 	NPredict int
@@ -136,9 +138,19 @@ func (s *Session) Len() int { return len(s.tokens) }
 // trusted appends delimiters, tokenized with special tokens parsed.
 func (s *Session) trusted(ctx context.Context, text string) error { return s.append(ctx, text, true) }
 
-// untrusted appends content, which can never produce a special token.
+// untrusted appends content tokenized with parse_special false, or with Safe
+// when set. parse_special false alone lets gpt-oss's delimiters through
+// (Question 3a, spike/q3_tokens.md).
 func (s *Session) untrusted(ctx context.Context, text string) error {
-	return s.append(ctx, text, false)
+	if s.Safe == nil {
+		return s.append(ctx, text, false)
+	}
+	ids, err := s.Safe.Tokenize(ctx, text)
+	if err != nil {
+		return err
+	}
+	s.tokens = append(s.tokens, ids...)
+	return nil
 }
 
 func (s *Session) append(ctx context.Context, text string, special bool) error {
@@ -302,7 +314,21 @@ func (s *Session) Generate(ctx context.Context, turn, think, action int) (Turn, 
 	promptLen := len(s.tokens)
 	s.sentLen = promptLen
 
-	c := &collector{tokenize: func(text string) ([]int, error) { return s.client.Tokenize(ctx, text, false) }}
+	// The collector's tokenize calls are logged with the chunks, so a chunk
+	// log can be replayed offline (testdata/*.chunks.jsonl).
+	c := &collector{tokenize: func(text string) ([]int, error) {
+		ids, err := s.client.Tokenize(ctx, text, false)
+		if err == nil && s.chunkLog != nil {
+			line, merr := MarshalLine(map[string]any{"turn": turn, "tokenize": map[string]any{"text": text, "ids": ids}})
+			if merr != nil {
+				return nil, merr
+			}
+			if _, err := s.chunkLog.Write(line); err != nil {
+				return nil, err
+			}
+		}
+		return ids, err
+	}}
 	start := time.Now()
 	err = s.client.Stream(ctx, body, func(raw []byte, ch Chunk) error {
 		if s.chunkLog != nil {
