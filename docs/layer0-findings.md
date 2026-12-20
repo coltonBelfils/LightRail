@@ -209,9 +209,11 @@ This gate added the load-check results that had not yet reached the spec:
 
 ## Open after the gate
 
-- **LTRL-260 (user decision):** at the primary's rates at depth, 40 turns
-  take about 134 minutes before any test runs. The default 7,200 s does not
-  fit, and the escalation retry shares that time (§4.3 item 4, §8.6).
+- **LTRL-260 (decided):** at the primary's rates at depth, 40 turns take
+  about 128 minutes before any test runs (the gate's first hand estimate
+  said 134), so the old 7,200 s default did not fit. The user chose to
+  derive each profile's default from its rates, with a floor of 10,800 s
+  (§4.3 item 4, `internal/tuner/budget.go`).
 - **LTRL-233 (user decision):** the secondary's memory allowance.
 - **Not measured in Layer 0:**
   - quality at the primary's exact settings (flash attention off, `f16` V);

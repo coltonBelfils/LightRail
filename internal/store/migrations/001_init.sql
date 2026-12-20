@@ -28,6 +28,7 @@ CREATE TABLE model_profiles (
     eval_pass_rate      REAL,
     avg_gen_tps         REAL,          -- heat-soaked
     avg_prompt_tps      REAL,          -- heat-soaked
+    rates_json          TEXT,          -- heat-soaked prompt and generation tok/s at several context depths (§4.3 item 4)
     is_active           INTEGER NOT NULL DEFAULT 0, -- the primary model (§8.6)
     is_secondary        INTEGER NOT NULL DEFAULT 0, -- the escalation secondary (§8.6)
     tuned_at            TEXT NOT NULL,

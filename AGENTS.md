@@ -24,7 +24,7 @@ make vet
 2. No calls to cloud LLMs.
 3. The model inside LightRail never sees or runs git.
 4. Between compactions, a prompt only grows: nothing already sent is changed (§5.1).
-5. Untrusted text is tokenized with `parse_special: false` (§4.1).
+5. Untrusted text is tokenized with `SafeTokenizer`, never with `parse_special: false` alone, which does not stop special-token injection (§4.1 item 4).
 6. `lightraild` stays under 128 MiB RSS, CGO and SQLite included (§1.1).
 7. The API has no login, so a sandbox must never reach it (§9.1).
 8. A result is `done` only under §8.2, and a receipt never claims more than was verified.

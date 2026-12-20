@@ -322,13 +322,15 @@ run_s  = cold_prefill + max_turns * turn_s + compactions * compaction_prefill + 
 verify time = baseline run + each VERIFY + the evidence run (§8.2) + baselines for amended commands (§8.3)
 ```
 
-   `prompt_tps` and `gen_tps` fall with depth, so each term uses the rate measured at the depth where it runs, not the shallow rate. Worked estimate for the primary at `16,384` context, from the Layer 0 rates (§4.2):
-   * Zones 0 and 1 hold about 2,700 tokens. After a compaction the prompt is about 6,600 tokens, and the log fills to 10,500–13,800 before the next, so most turns run at about 9,500 tokens of depth: about `8.6` tok/s prefill and `2.8` generation (the shallow rates are `16.8` and `5.3`).
-   * A typical non-thinking turn (600 new prompt tokens, 250 output tokens) then takes about `70 + 89 = 159 s`, so 40 turns need about 106 minutes.
-   * 40 such turns append about 34,000 tokens, so about 5 compactions of `3,890` tokens each (prefilled at about 13 tok/s, 5 minutes each) add about 25 minutes, and the cold prefill adds 3.
-   * That is about **134 minutes before any test runs**. A default of **40 turns and 7,200 s of active wall time** does not fit this estimate: about 30 turns would, leaving about 17 minutes for the baseline run and all verification. Since `max_wall_seconds` also covers the escalation retry (§8.6), the retry on the secondary would get almost nothing. Which default changes is open (LTRL-260). The 250-token average output is an assumption; `lr model eval` measures the real one.
+   `prompt_tps` and `gen_tps` fall with depth, so each term uses the rate measured at the depth where it runs, not the shallow rate. The profile stores its rates at several depths in `rates_json` (item 2), and `internal/tuner/budget.go` sums each turn's tokens at the depths where they fall, compacting whenever the next turn would reach Zone 3. Worked estimate for the primary at `16,384` context, from the Layer 0 rates (§4.2):
+   * Zones 0 and 1 hold about 2,700 tokens; the cold prefill takes about 2.6 minutes.
+   * A typical non-thinking turn appends 600 prompt tokens and generates 250. Most turns run between 6,600 and 13,800 tokens of depth, where prefill is `7–12` tok/s and generation `2.2–3.7`, so the mean turn takes about **157 s** (at the shallow rates, `16.8` and `5.3`, it would be about 83 s). 40 turns take about 104 minutes.
+   * The log is compacted 4 times, each a `3,890`-token block read at about 13 tok/s: about 21 minutes.
+   * That is about **128 minutes before any test runs**, more than 7,200 s. The 250-token average output is an assumption; `lr model eval` measures the real one.
 
-   (The earlier estimate, 112 s per turn and about 93 minutes for 40 turns, used `gpt-oss`'s shallow Ollama rates and 400 output tokens.) The estimate must include every term in `run_s`, not turns alone. Submitting a run that cannot fit returns a warning with the estimate, and the warning is repeated after ORIENT using the measured baseline test time.
+   **Default budget (user decision, LTRL-260).** Onboarding derives each profile's defaults from its own rates: `max_turns = 40`, and `max_wall_seconds` = the estimate for 40 standard turns (with the model's mean thinking tokens added to each) plus `1,800 s` for the baseline and verification, rounded up to 15 minutes, and never below **`10,800 s`** (3 hours). The figures in this section are examples. For the primary that gives `10,800 s`, about 52 minutes beyond the model's own time, which the tests and any escalation retry share (§8.6: `max_wall_seconds` covers both attempts).
+
+   The estimate must include every term in `run_s`, not turns alone. Submitting a run that cannot fit returns a warning with the estimate, and the warning is repeated after ORIENT using the measured baseline test time.
 
 ### 4.4 Think-Cap (`thinkcap.go`)
 Each LLM phase sets `MaxThinkTokens` (`PLAN: 1000`, `ACT: 250`, `DIAGNOSE: 900`, `REVIEW: 250`; `ORIENT` and `VERIFY` run no LLM; chat mode `lightrail-fast` uses `0`) and a separate `MaxActionTokens` (`512`, except `ACT: 2048` and `REVIEW: 768`). These are the **defaults**: a model profile may set its own in `phase_caps_json`, and a task may override them in `budget.phase_caps` (§8, §11.1). `Zone 3` (`2,560` tokens) fits every agent phase at the defaults (`max 250 + 2048 + 32 = 2,330` tokens), and any override is refused at submission if a phase's `MaxThinkTokens + MaxActionTokens + 32` would exceed it. Chat proxy modes like `lightrail-plan` (`1,500` think) size headroom dynamically for the chat request.
@@ -920,6 +922,7 @@ CREATE TABLE model_profiles (
     eval_pass_rate      REAL,
     avg_gen_tps         REAL,          -- heat-soaked
     avg_prompt_tps      REAL,          -- heat-soaked
+    rates_json          TEXT,          -- heat-soaked prompt and generation tok/s at several context depths (§4.3 item 4)
     is_active           INTEGER NOT NULL DEFAULT 0, -- the primary model (§8.6)
     is_secondary        INTEGER NOT NULL DEFAULT 0, -- the escalation secondary (§8.6)
     tuned_at            TEXT NOT NULL,
@@ -1203,7 +1206,7 @@ Add bearer tokens (`auth.mode = "bearer"`) before exposing the port outside the 
   "budget": {
     "max_turns": 40,
     "max_verify_attempts": 6,
-    "max_wall_seconds": 7200,
+    "max_wall_seconds": 10800,
     "verify_timeout_seconds": 300
   }
 }
