@@ -27,6 +27,14 @@
 //
 //	go run ./spike/harness -model qwen3-coder -out ~/spike/logs -context 'internal/*/*.go'
 //
+// Rewind check (§13 item 0.1, §4.4): -rewind-at N adds, before turn N, a
+// free-text turn cut off at -rewind-predict tokens, then resends its pre-turn
+// prompt plus the truncation notice. That request's prompt_n shows whether
+// the server rewound its cache or re-read the prompt; -ctx-checkpoints 0 is
+// the control for sliding-window models:
+//
+//	go run ./spike/harness -model gpt-oss -out ~/spike/logs/q1 -rewind-at 6
+//
 // A profile's cache settings replace §4.1's (qwen3-coder: flash attention
 // off, f16 V cache, -ub 128), and -fa, -ctk, -ctv and -ub override the
 // profile. Each flag is passed once: llama-server deprecates repeats. For
@@ -79,6 +87,9 @@ func run() error {
 	flag.StringVar(&o.Cache.TypeK, "ctk", "", "override the profile's --cache-type-k")
 	flag.StringVar(&o.Cache.TypeV, "ctv", "", "override the profile's --cache-type-v")
 	flag.IntVar(&o.Cache.UBatch, "ub", 0, "override the profile's -ub")
+	flag.StringVar(&o.Checkpoints, "ctx-checkpoints", "2", "llama-server --ctx-checkpoints (§4.1: 2)")
+	rewindAt := flag.Int("rewind-at", 0, "before this turn, add a free-text turn cut off at -rewind-predict, then rewind it (§4.4)")
+	rewindPredict := flag.Int("rewind-predict", 800, "n_predict of the turn -rewind-at cuts off")
 	flag.Func("server-arg", "extra llama-server flag, repeatable (e.g. -server-arg=--swa-full)", func(v string) error {
 		o.Extra = append(o.Extra, v)
 		return nil
@@ -154,29 +165,7 @@ func run() error {
 	if err := s.OpenConversation(ctx); err != nil {
 		return err
 	}
-	for i, msg := range msgs[:*turns] {
-		if err := s.AddUser(ctx, msg); err != nil {
-			return err
-		}
-		if long && s.Len()+*think+*action > o.Ctx {
-			fmt.Printf("stopping before turn %d: %d prompt tokens + %d to generate would pass -ctx %d\n",
-				i+1, s.Len(), *think+*action, o.Ctx)
-			break
-		}
-		t, err := s.Generate(ctx, i+1, *think, *action)
-		if err != nil {
-			return fmt.Errorf("turn %d: %w", i+1, err)
-		}
-		if long {
-			h, err := readHost("/")
-			if err != nil {
-				return err
-			}
-			t.Host = &h
-		}
-		if err := s.CloseAssistant(ctx); err != nil {
-			return err
-		}
+	write := func(t Turn) error {
 		line, err := MarshalLine(t)
 		if err != nil {
 			return err
@@ -192,9 +181,79 @@ func run() error {
 		if t.Host != nil {
 			host = fmt.Sprintf(" avail %d MiB %d C", t.Host.MemAvailableMiB, t.Host.PkgTempC)
 		}
-		fmt.Printf("turn %2d: ctx %5d new %5d prompt_n %5d cache_n %5d gen %4d stop %s reuse_ok %v %.1f/%.1f tok/s%s | %q\n",
-			t.Turn, t.PromptLen, t.NewTokens, t.PromptN, t.CacheN, t.NTokens, t.StopType, t.ReuseOK,
+		mark := ""
+		if t.Rewind {
+			mark = " REWIND"
+		}
+		fmt.Printf("turn %2d%s: ctx %5d new %5d prompt_n %5d cache_n %5d gen %4d stop %s reuse_ok %v %.1f/%.1f tok/s%s | %q\n",
+			t.Turn, mark, t.PromptLen, t.NewTokens, t.PromptN, t.CacheN, t.NTokens, t.StopType, t.ReuseOK,
 			t.PromptPerSecond, t.PredictedPerSecond, host, tail)
+		return nil
+	}
+	n := 0 // requests sent
+	for i, msg := range msgs[:*turns] {
+		if i+1 == *rewindAt {
+			// §4.4's truncation rule: a free-text turn cut off at
+			// -rewind-predict, then the pre-turn prompt plus the notice.
+			if err := s.AddUser(ctx, longRequest); err != nil {
+				return err
+			}
+			pre := s.Len()
+			free := s.Free
+			s.Free, s.NPredict = true, *rewindPredict
+			n++
+			t, err := s.Generate(ctx, n, *think, *action)
+			s.Free, s.NPredict = free, 0
+			if err != nil {
+				return fmt.Errorf("turn %d: %w", n, err)
+			}
+			if err := write(t); err != nil {
+				return err
+			}
+			if !t.Truncated {
+				fmt.Printf("turn %d stopped (%s) before n_predict %d: no rewind to test\n", n, t.StopType, *rewindPredict)
+			}
+			if err := s.Rewind(ctx, pre); err != nil {
+				return err
+			}
+			n++
+			if t, err = s.Generate(ctx, n, *think, *action); err != nil {
+				return fmt.Errorf("turn %d: %w", n, err)
+			}
+			t.Rewind = true
+			if err := s.CloseAssistant(ctx); err != nil {
+				return err
+			}
+			if err := write(t); err != nil {
+				return err
+			}
+		}
+		if err := s.AddUser(ctx, msg); err != nil {
+			return err
+		}
+		if long && s.Len()+*think+*action > o.Ctx {
+			fmt.Printf("stopping before turn %d: %d prompt tokens + %d to generate would pass -ctx %d\n",
+				n+1, s.Len(), *think+*action, o.Ctx)
+			break
+		}
+		n++
+		t, err := s.Generate(ctx, n, *think, *action)
+		if err != nil {
+			return fmt.Errorf("turn %d: %w", n, err)
+		}
+		if long {
+			h, err := readHost("/")
+			if err != nil {
+				return err
+			}
+			t.Host = &h
+		}
+		if err := s.CloseAssistant(ctx); err != nil {
+			return err
+		}
+		if err := write(t); err != nil {
+			return err
+		}
 	}
 	fmt.Printf("wrote %s.turns.jsonl\n", stem)
 	return nil

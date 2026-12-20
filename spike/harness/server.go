@@ -28,6 +28,7 @@ type CacheSettings struct {
 type ServerOptions struct {
 	Port, Ctx, Threads, ThreadsBatch int
 	Cache                            CacheSettings // empty fields: §4.1's q8_0 and on
+	Checkpoints                      string        // --ctx-checkpoints; empty: §4.1's 2
 	Extra                            []string      // e.g. --swa-full; never a flag set above
 }
 
@@ -77,6 +78,10 @@ func NewServer(modelPath, logPath string, o ServerOptions) (*Server, error) {
 		return nil, err
 	}
 	c := o.Cache.withDefaults()
+	checkpoints := o.Checkpoints
+	if checkpoints == "" {
+		checkpoints = "2"
+	}
 	args := []string{
 		"--host", "127.0.0.1", "--port", strconv.Itoa(o.Port),
 		"-m", modelPath, "-c", strconv.Itoa(o.Ctx),
@@ -85,7 +90,7 @@ func NewServer(modelPath, logPath string, o ServerOptions) (*Server, error) {
 		"--load-mode", "none",
 		"--cache-type-k", c.TypeK, "--cache-type-v", c.TypeV, "--flash-attn", c.FlashAttn,
 		"--cache-ram", "0",
-		"--ctx-checkpoints", "2",
+		"--ctx-checkpoints", checkpoints,
 		"--slot-save-path", kvSlotsDir,
 		"--spec-type", "none",
 	}

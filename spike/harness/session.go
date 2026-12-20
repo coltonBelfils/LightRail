@@ -73,6 +73,10 @@ var userTurns = []string{
 	"Summarize this conversation in one sentence.",
 }
 
+// longRequest asks for more output than -rewind-predict allows, so the turn
+// is cut off at n_predict.
+const longRequest = "Write a Go file that declares the constants C1 through C500, one per line, each equal to its own number (C1 = 1). Output only the code."
+
 // The JSON action grammar. A lazy grammar's root starts with the trigger,
 // because llama-server replays the trigger tokens into the grammar (§4.4).
 const actionGBNF = `
@@ -96,6 +100,9 @@ type Session struct {
 	System string
 	// Free drops the JSON action grammar, for free-text replies (-context).
 	Free bool
+	// NPredict, when positive, replaces the request's n_predict, to force a
+	// truncated turn (-rewind-at).
+	NPredict int
 
 	client   *Client
 	profile  Profile
@@ -223,8 +230,36 @@ func (s *Session) requestBody(ctx context.Context, think, action int) (map[strin
 		body["reasoning_budget_end_tags"] = p.EndTags
 		body["reasoning_budget_message"] = budgetMessage
 	}
+	if s.NPredict > 0 {
+		nPredict = s.NPredict
+	}
 	body["n_predict"] = nPredict
 	return body, nil
+}
+
+const truncatedNotice = "[Previous action truncated at n_predict; emit a smaller edit.]"
+
+// Rewind drops everything after the first n tokens (the pre-turn prompt of a
+// truncated turn) and appends the truncation notice (§4.4), framed as a
+// finished assistant message so the next turn opens a fresh one. The next
+// request's prompt is then a prefix of what the server holds plus the
+// notice: its prompt_n shows whether the server could rewind its cache.
+func (s *Session) Rewind(ctx context.Context, n int) error {
+	if n > len(s.tokens) {
+		return fmt.Errorf("rewind to %d of %d tokens", n, len(s.tokens))
+	}
+	s.tokens = s.tokens[:n]
+	if s.profile.Family == "harmony" {
+		return steps(
+			func() error { return s.trusted(ctx, "<|channel|>commentary<|message|>") },
+			func() error { return s.untrusted(ctx, truncatedNotice) },
+			func() error { return s.trusted(ctx, "<|end|><|start|>assistant") },
+		)
+	}
+	return steps(
+		func() error { return s.untrusted(ctx, truncatedNotice) },
+		func() error { return s.trusted(ctx, "<|im_end|>\n<|im_start|>assistant\n") },
+	)
 }
 
 // Turn is one line of the turns log.
@@ -234,7 +269,9 @@ type Turn struct {
 	NewTokens          int        `json:"new_tokens"` // appended since the last request, previous output included
 	PromptN            int        `json:"prompt_n"`
 	CacheN             int        `json:"cache_n"`
-	ReuseOK            bool       `json:"reuse_ok"` // prompt_n <= new_tokens + 32 (§13 item 0.1)
+	ReuseOK            bool       `json:"reuse_ok"`         // prompt_n <= new_tokens + 32 (§13 item 0.1)
+	Rewind             bool       `json:"rewind,omitempty"` // the retry after a truncated turn (-rewind-at)
+	NPredict           int        `json:"n_predict"`
 	PredictedN         int        `json:"predicted_n"`
 	TokensPredicted    int        `json:"tokens_predicted"`
 	NTokens            int        `json:"n_tokens"`
@@ -294,6 +331,7 @@ func (s *Session) Generate(ctx context.Context, turn, think, action int) (Turn, 
 	return Turn{
 		Turn: turn, PromptLen: promptLen, NewTokens: newTokens,
 		PromptN: tm.PromptN, CacheN: tm.CacheN, ReuseOK: tm.PromptN <= newTokens+32,
+		NPredict:   body["n_predict"].(int),
 		PredictedN: tm.PredictedN, TokensPredicted: c.final.TokensPredicted,
 		NTokens: len(got), EOGStripped: stripped, Gaps: gaps,
 		StopType: c.final.StopType, Truncated: c.final.StopType == "limit",
