@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"database/sql"
 	"encoding/json"
@@ -20,7 +21,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coltonBelfils/lightrail/internal/sandbox"
 	"github.com/coltonBelfils/lightrail/internal/store"
+	"github.com/coltonBelfils/lightrail/internal/tuner"
 )
 
 func TestVersion(t *testing.T) {
@@ -49,15 +52,51 @@ func TestUnknownArgumentsAreRefused(t *testing.T) {
 //
 //	LIGHTRAIL_FAKE_LLAMA=serve  a llama-server that is healthy after 300 ms
 //	                            and exits on SIGTERM
-//	LIGHTRAIL_TEST_DAEMON=1     lightraild itself, with the arguments given
+//	LIGHTRAIL_TEST_DAEMON=1     lightraild itself (main), with the arguments given
 func TestMain(m *testing.M) {
 	if os.Getenv("LIGHTRAIL_FAKE_LLAMA") != "" {
 		fakeLlama()
 	}
 	if os.Getenv("LIGHTRAIL_TEST_DAEMON") != "" {
-		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+		os.Args = append([]string{"lightraild"}, os.Args[1:]...)
+		main()
 	}
 	os.Exit(m.Run())
+}
+
+// TestMemoryHelper: the fit probe starts os.Executable() with only
+// tuner.HelperEnv set, so lightraild must act as the helper before it
+// parses any arguments.
+func TestMemoryHelper(t *testing.T) {
+	daemon := func(mib string) *exec.Cmd {
+		c := exec.Command(os.Args[0])
+		c.Env = []string{"LIGHTRAIL_TEST_DAEMON=1", tuner.HelperEnv + "=" + mib}
+		return c
+	}
+	var errOut bytes.Buffer
+	c := daemon("x")
+	c.Stderr = &errOut
+	err := c.Run()
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 2 || !strings.Contains(errOut.String(), tuner.HelperEnv+`="x"`) {
+		t.Fatalf("bad helper size: %v, stderr %q; want the helper's own refusal, exit 2", err, errOut.String())
+	}
+
+	if _, err := sandbox.OwnCgroup(); err != nil {
+		t.Skipf("no cgroup v2 to hold memory in: %v", err)
+	}
+	c = daemon("16")
+	errOut.Reset()
+	c.Stderr = &errOut
+	stdin, _ := c.StdinPipe()
+	stdout, _ := c.StdoutPipe()
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line, _ := bufio.NewReader(stdout).ReadString('\n')
+	stdin.Close()
+	if err := c.Wait(); err != nil || !strings.HasPrefix(line, "holding ") {
+		t.Fatalf("helper: %v, stdout %q, stderr %q", err, line, errOut.String())
+	}
 }
 
 func fakeLlama() {

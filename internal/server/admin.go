@@ -328,7 +328,9 @@ func (a *Admin) start(w http.ResponseWriter, kind, model, path string, work func
 }
 
 func (a *Admin) logf(format string, args ...any) {
-	line := a.now().UTC().Format("15:04:05 ") + fmt.Sprintf(format, args...)
+	// Local time, like lr's "since" line: the routes are loopback only, so
+	// lr always runs on this host.
+	line := a.now().Local().Format("15:04:05 ") + fmt.Sprintf(format, args...)
 	a.mu.Lock()
 	if a.job != nil {
 		a.job.Log = append(a.job.Log, line)

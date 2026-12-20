@@ -33,6 +33,8 @@ const usage = "usage: lightraild --version | lightraild --config /etc/lightrail/
 const DefaultStateDir = "/var/lib/lightrail"
 
 func main() {
+	// The fit probe re-runs this binary as its memory helper (§4.3 item 1).
+	tuner.RunHelperIfAsked()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
