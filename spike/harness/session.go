@@ -272,6 +272,8 @@ type Turn struct {
 	ReuseOK            bool       `json:"reuse_ok"`         // prompt_n <= new_tokens + 32 (§13 item 0.1)
 	Rewind             bool       `json:"rewind,omitempty"` // the retry after a truncated turn (-rewind-at)
 	NPredict           int        `json:"n_predict"`
+	Step               string     `json:"step,omitempty"`     // -restore: what this request is for
+	Restored           int        `json:"restored,omitempty"` // -restore: n_restored just before it
 	PredictedN         int        `json:"predicted_n"`
 	TokensPredicted    int        `json:"tokens_predicted"`
 	NTokens            int        `json:"n_tokens"`
@@ -346,4 +348,15 @@ func (s *Session) Generate(ctx context.Context, turn, think, action int) (Turn, 
 func MarshalLine(v any) ([]byte, error) {
 	b, err := json.Marshal(v)
 	return append(b, '\n'), err
+}
+
+// Reset keeps the first n tokens and records them as what the server holds,
+// as after restoring a slot file saved at that point: the next turn's
+// new_tokens then counts everything after them.
+func (s *Session) Reset(n int) error {
+	if n > len(s.tokens) {
+		return fmt.Errorf("reset to %d of %d tokens", n, len(s.tokens))
+	}
+	s.tokens, s.sentLen = s.tokens[:n], n
+	return nil
 }

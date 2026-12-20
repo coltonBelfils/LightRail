@@ -1,0 +1,5 @@
+{"step":"save-zone1","action":"save","file":"qwen3-coder-20261219T191358-zone1.bin","tokens":2518,"bytes":189556244,"file_mib":180.77492141723633,"ms":165.304,"wall_ms":165.82}
+{"step":"restore-zone1","action":"restore","file":"qwen3-coder-20261219T191358-zone1.bin","tokens":2518,"bytes":189556244,"file_mib":180.77492141723633,"ms":85.625,"wall_ms":86.082}
+{"step":"save-run","action":"save","file":"qwen3-coder-20261219T191358-run.bin","tokens":7925,"bytes":596595204,"file_mib":568.9575233459473,"ms":400.584,"wall_ms":400.993}
+{"step":"restore-run","action":"restore","file":"qwen3-coder-20261219T191358-run.bin","tokens":7925,"bytes":596595204,"file_mib":568.9575233459473,"ms":177.728,"wall_ms":178.149}
+{"step":"restore-after-restart","action":"restore","file":"qwen3-coder-20261219T191358-run.bin","tokens":7925,"bytes":596595204,"file_mib":568.9575233459473,"ms":344.671,"wall_ms":346.264,"cold":true}

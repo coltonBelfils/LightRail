@@ -211,3 +211,30 @@ func (c *collector) finish(eog map[int]bool) (tokens []int, eogStripped bool, er
 	}
 	return tokens, false, nil
 }
+
+// SlotResult is the reply to POST /slots/0?action=save or restore.
+type SlotResult struct {
+	Filename  string `json:"filename"`
+	NSaved    int    `json:"n_saved"`
+	NWritten  int64  `json:"n_written"`
+	NRestored int    `json:"n_restored"`
+	NRead     int64  `json:"n_read"`
+	Timings   struct {
+		SaveMS    float64 `json:"save_ms"`
+		RestoreMS float64 `json:"restore_ms"`
+	} `json:"timings"`
+}
+
+// Slot saves slot 0 to, or restores it from, filename in --slot-save-path.
+func (c *Client) Slot(ctx context.Context, action, filename string) (SlotResult, error) {
+	var out SlotResult
+	resp, err := c.post(ctx, "/slots/0?action="+action, map[string]any{"filename": filename})
+	if err != nil {
+		return out, err
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return out, fmt.Errorf("/slots %s: %w", action, err)
+	}
+	return out, nil
+}

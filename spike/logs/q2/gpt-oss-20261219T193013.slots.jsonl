@@ -1,0 +1,5 @@
+{"step":"save-zone1","action":"save","file":"gpt-oss-20261219T193013-zone1.bin","tokens":2582,"bytes":38771400,"file_mib":36.97528839111328,"ms":29.02,"wall_ms":29.542}
+{"step":"restore-zone1","action":"restore","file":"gpt-oss-20261219T193013-zone1.bin","tokens":2582,"bytes":38771400,"file_mib":36.97528839111328,"ms":10.976,"wall_ms":11.37}
+{"step":"save-run","action":"save","file":"gpt-oss-20261219T193013-run.bin","tokens":8087,"bytes":110732760,"file_mib":105.60298919677734,"ms":73.867,"wall_ms":74.338}
+{"step":"restore-run","action":"restore","file":"gpt-oss-20261219T193013-run.bin","tokens":8087,"bytes":110732760,"file_mib":105.60298919677734,"ms":26.66,"wall_ms":27.485}
+{"step":"restore-after-restart","action":"restore","file":"gpt-oss-20261219T193013-run.bin","tokens":8087,"bytes":110732760,"file_mib":105.60298919677734,"ms":141.547,"wall_ms":144.457,"cold":true}

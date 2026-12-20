@@ -35,6 +35,13 @@
 //
 //	go run ./spike/harness -model gpt-oss -out ~/spike/logs/q1 -rewind-at 6
 //
+// Restore check (§13 item 0.2): -restore saves slot 0 after a Zone 1-sized
+// prompt, chats on, restores and appends; then pauses a ~6k-token run for an
+// unrelated chat; then restarts llama-server and restores from disk. Each
+// restore is judged by the next request's prompt_n (see restore.go):
+//
+//	go run ./spike/harness -model gpt-oss -out ~/spike/logs/q2 -restore -chunk-bytes 8000 -context 'internal/*/*.go'
+//
 // A profile's cache settings replace §4.1's (qwen3-coder: flash attention
 // off, f16 V cache, -ub 128), and -fa, -ctk, -ctv and -ub override the
 // profile. Each flag is passed once: llama-server deprecates repeats. For
@@ -90,6 +97,8 @@ func run() error {
 	flag.StringVar(&o.Checkpoints, "ctx-checkpoints", "2", "llama-server --ctx-checkpoints (§4.1: 2)")
 	rewindAt := flag.Int("rewind-at", 0, "before this turn, add a free-text turn cut off at -rewind-predict, then rewind it (§4.4)")
 	rewindPredict := flag.Int("rewind-predict", 800, "n_predict of the turn -rewind-at cuts off")
+	restore := flag.Bool("restore", false, "Question 2: save and restore slot files (needs -context with 3 or more parts)")
+	preemptCtx := flag.Int("preempt-ctx", 6000, "-restore: grow the run to this many tokens before the pause-for-chat save")
 	flag.Func("server-arg", "extra llama-server flag, repeatable (e.g. -server-arg=--swa-full)", func(v string) error {
 		o.Extra = append(o.Extra, v)
 		return nil
@@ -128,12 +137,17 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	client := &Client{URL: *url, HTTP: &http.Client{Timeout: 30 * time.Minute}}
-	if *url == "" {
-		srv, err := NewServer(p.File, stem+".server.log", o)
-		if err != nil {
+	var srv *Server
+	starts := 0
+	start := func() error {
+		name := stem + ".server.log"
+		if starts++; starts > 1 {
+			name = fmt.Sprintf("%s.server%d.log", stem, starts)
+		}
+		var err error
+		if srv, err = NewServer(p.File, name, o); err != nil {
 			return err
 		}
-		defer srv.Stop()
 		client.URL = srv.URL
 		fmt.Printf("loading %s ...\n", p.File)
 		took, err := srv.Start(ctx, client, 10*time.Minute)
@@ -141,6 +155,13 @@ func run() error {
 			return err
 		}
 		fmt.Printf("healthy after %.0f s\n", took.Seconds())
+		return nil
+	}
+	if *url == "" {
+		defer func() { srv.Stop() }()
+		if err := start(); err != nil {
+			return err
+		}
 	}
 
 	turnLog, err := os.Create(stem + ".turns.jsonl")
@@ -185,9 +206,36 @@ func run() error {
 		if t.Rewind {
 			mark = " REWIND"
 		}
+		if t.Step != "" {
+			mark = " " + t.Step
+		}
 		fmt.Printf("turn %2d%s: ctx %5d new %5d prompt_n %5d cache_n %5d gen %4d stop %s reuse_ok %v %.1f/%.1f tok/s%s | %q\n",
 			t.Turn, mark, t.PromptLen, t.NewTokens, t.PromptN, t.CacheN, t.NTokens, t.StopType, t.ReuseOK,
 			t.PromptPerSecond, t.PredictedPerSecond, host, tail)
+		return nil
+	}
+	if *restore {
+		if *url != "" {
+			return fmt.Errorf("-restore restarts llama-server, so it cannot use -url")
+		}
+		slotLog, err := os.Create(stem + ".slots.jsonl")
+		if err != nil {
+			return err
+		}
+		defer slotLog.Close()
+		r := &restoreRun{
+			client: client, profile: p, tag: filepath.Base(stem),
+			think: *think, action: *action, preemptCtx: *preemptCtx,
+			restart: func() error {
+				srv.Stop()
+				return start()
+			},
+			writeTurn: write, slotLog: slotLog, chunkLog: chunkLog,
+		}
+		if err := r.run(ctx, msgs); err != nil {
+			return err
+		}
+		fmt.Printf("wrote %s.turns.jsonl and .slots.jsonl\n", stem)
 		return nil
 	}
 	n := 0 // requests sent
