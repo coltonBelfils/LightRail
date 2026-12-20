@@ -237,16 +237,20 @@ func (c *client) status() error {
 
 func (c *client) printJob(j api.Job, from int) {
 	if from == 0 {
-		fmt.Fprintf(c.stdout, "job %d: %s %s (%s), %s since %s\n", j.ID, j.Kind, j.Model, j.GGUFPath, j.State, j.StartedAt.Local().Format(time.DateTime))
+		fmt.Fprintf(c.stdout, "job %d: %s %s (%s), %s, started %s\n", j.ID, j.Kind, j.Model, j.GGUFPath, j.State, j.StartedAt.Local().Format(time.DateTime))
 	}
 	for _, l := range j.Log[min(from, len(j.Log)):] {
 		fmt.Fprintln(c.stdout, "  "+l)
 	}
 	if !j.Active() {
+		at := ""
+		if j.FinishedAt != nil {
+			at = " at " + j.FinishedAt.Local().Format(time.DateTime)
+		}
 		if j.Error != "" {
-			fmt.Fprintf(c.stdout, "job %d failed: %s\n", j.ID, j.Error)
-		} else if j.FinishedAt != nil {
-			fmt.Fprintf(c.stdout, "job %d %s at %s\n", j.ID, j.State, j.FinishedAt.Local().Format(time.DateTime))
+			fmt.Fprintf(c.stdout, "job %d failed%s: %s\n", j.ID, at, j.Error)
+		} else {
+			fmt.Fprintf(c.stdout, "job %d %s%s\n", j.ID, j.State, at)
 		}
 	}
 }

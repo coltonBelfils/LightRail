@@ -165,9 +165,12 @@ func TestModelStatus(t *testing.T) {
 		t.Errorf("%d %q", code, out)
 	}
 	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-	code, out, _ = lr(t, &fakeDaemon{jobs: []api.Job{{ID: 3, Kind: api.JobOnboard, Model: "m", State: api.JobFailed,
-		StartedAt: at, Error: "the model does not fit", Log: []string{"x"}}}}, "model", "status")
-	if code != 0 || !strings.Contains(out, "job 3: onboard m") || !strings.Contains(out, "job 3 failed: the model does not fit") {
+	end := at.Add(30 * time.Minute)
+	code, out, _ = lr(t, &fakeDaemon{jobs: []api.Job{{ID: 3, Kind: api.JobOnboard, Model: "m", GGUFPath: "/m.gguf", State: api.JobFailed,
+		StartedAt: at, FinishedAt: &end, Error: "the model does not fit", Log: []string{"x"}}}}, "model", "status")
+	head := "job 3: onboard m (/m.gguf), failed, started " + at.Local().Format(time.DateTime) + "\n"
+	tail := "job 3 failed at " + end.Local().Format(time.DateTime) + ": the model does not fit\n"
+	if code != 0 || !strings.HasPrefix(out, head) || !strings.HasSuffix(out, tail) {
 		t.Errorf("%d %q", code, out)
 	}
 }
