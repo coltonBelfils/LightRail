@@ -6,10 +6,13 @@ import (
 )
 
 // NewHandler returns everything lightraild serves on port 8420, behind the
-// browser guard. In Layer 1 the only route is GET /v1/health; Layer 2 needs
-// a real port to prove that sandboxes cannot reach it (§13).
-func NewHandler(g *Guard, h *Health) http.Handler {
+// browser guard: GET /v1/health and, on loopback only, the model
+// administration routes (§11.5) when admin is not nil.
+func NewHandler(g *Guard, h *Health, admin *Admin) http.Handler {
 	mux := http.NewServeMux()
+	if admin != nil {
+		admin.Register(mux)
+	}
 	mux.Handle("GET /v1/health", h) // GET patterns also match HEAD
 	mux.HandleFunc("/v1/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "GET, HEAD")

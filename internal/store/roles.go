@@ -81,3 +81,34 @@ func (s *Store) ClearSecondary(ctx context.Context) error {
 		return err
 	})
 }
+
+// ErrIsSecondary is SetPrimary's refusal of the secondary.
+var ErrIsSecondary = errors.New("the profile is the escalation secondary; clear or move the secondary role first (§8.6)")
+
+// SetPrimary makes id the primary (is_active), clearing the flag from any
+// other profile in the same transaction. It refuses an unknown profile, an
+// eval_only one and the secondary. lightraild loads the new primary
+// between runs.
+func (s *Store) SetPrimary(ctx context.Context, id string) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		var eval, secondary int
+		err := tx.QueryRowContext(ctx, `SELECT eval_only, is_secondary FROM model_profiles WHERE id = ?`, id).Scan(&eval, &secondary)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%q: %w", id, ErrNoProfile)
+		}
+		if err != nil {
+			return err
+		}
+		if eval == 1 {
+			return fmt.Errorf("%q: %w", id, ErrEvalOnly)
+		}
+		if secondary == 1 {
+			return fmt.Errorf("%q: %w", id, ErrIsSecondary)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE model_profiles SET is_active = 0 WHERE is_active = 1 AND id != ?`, id); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE model_profiles SET is_active = 1 WHERE id = ?`, id)
+		return err
+	})
+}

@@ -9,6 +9,8 @@ import (
 	"github.com/coltonBelfils/lightrail/internal/version"
 )
 
+const usage = "usage: lr --version | lr model <list|status|onboard|tune|activate> (lr model for details)"
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -18,6 +20,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "lr", version.String())
 		return 0
 	}
-	fmt.Fprintln(stderr, "usage: lr --version")
+	if len(args) > 0 && args[0] == "model" {
+		return runModel(args[1:], stdout, stderr, defaultAddr())
+	}
+	fmt.Fprintln(stderr, usage)
 	return 2
 }

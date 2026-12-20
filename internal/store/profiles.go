@@ -172,3 +172,47 @@ func (s *Store) PutProfile(ctx context.Context, p Profile) error {
 		return err
 	})
 }
+
+// GetProfile reads a whole profile, as lr model tune needs it. Its
+// is_active and is_secondary are not part of Profile; Roles has them.
+func (s *Store) GetProfile(ctx context.Context, id string) (Profile, error) {
+	var p Profile
+	var total, active sql.NullFloat64
+	var nmin, nmax, peak sql.NullInt64
+	var draft, start, ends, triggers, preserved, caps, rates sql.NullString
+	var gen, prompt sql.NullFloat64
+	var fa, swa, eval, cb int
+	var at string
+	t := &p.Tuning
+	err := s.Read().QueryRowContext(ctx, `SELECT id, gguf_path, llama_commit, total_params_b, active_params_b, ctx_size,
+		kv_type_k, kv_type_v, flash_attn, ubatch, swa_full, eval_only, sandbox_mem_mib, threads_gen, threads_batch,
+		speculative_mode, spec_ngram_mod_n_min, spec_ngram_mod_n_max, draft_gguf_path, think_start_tag,
+		think_end_tags_json, grammar_triggers_json, preserved_tokens_json, client_budget, phase_caps_json,
+		peak_rss_mib, avg_gen_tps, avg_prompt_tps, rates_json, tuned_at FROM model_profiles WHERE id = ?`, id).Scan(
+		&p.ID, &p.GGUFPath, &p.LlamaCommit, &total, &active, &p.CtxSize, &t.KVTypeK, &t.KVTypeV, &fa, &t.UBatch, &swa,
+		&eval, &p.SandboxMemMiB, &t.ThreadsGen, &t.ThreadsBatch, &t.SpecType, &nmin, &nmax, &draft, &start, &ends,
+		&triggers, &preserved, &cb, &caps, &peak, &gen, &prompt, &rates, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, fmt.Errorf("%q: %w", id, ErrNoProfile)
+	}
+	if err != nil {
+		return p, err
+	}
+	str := func(s sql.NullString) *string {
+		if !s.Valid {
+			return nil
+		}
+		return &s.String
+	}
+	p.TotalParamsB, p.ActiveParamsB = total.Float64, active.Float64
+	t.FlashAttn, p.SwaFull, p.EvalOnly, p.ClientBudget = fa == 1, swa == 1, eval == 1, cb == 1
+	t.SpecNgramModNMin, t.SpecNgramModNMax = int(nmin.Int64), int(nmax.Int64)
+	t.AvgGenTPS, t.AvgPromptTPS = gen.Float64, prompt.Float64
+	p.DraftPath, p.PhaseCapsJSON, p.RatesJSON = draft.String, caps.String, rates.String
+	p.ThinkStartTag, p.ThinkEndTagsJSON, p.GrammarTriggersJSON, p.PreservedTokensJSON = str(start), str(ends), str(triggers), str(preserved)
+	p.PeakRSSMiB = int(peak.Int64)
+	if p.TunedAt, err = time.Parse(time.RFC3339, at); err != nil {
+		return p, fmt.Errorf("profile %q tuned_at %q: %w", id, at, err)
+	}
+	return p, nil
+}

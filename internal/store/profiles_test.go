@@ -147,6 +147,19 @@ func TestPutProfile(t *testing.T) {
 		t.Fatalf("replaced row %+v", r)
 	}
 
+	got, err := s.GetProfile(ctx, "gpt-oss-20b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != p.ID || got.CtxSize != 12288 || got.ThinkStartTag != nil || !got.ClientBudget || got.Tuning.SpecType != "none" ||
+		got.Tuning.UBatch != 512 || !got.Tuning.FlashAttn || *got.ThinkEndTagsJSON != *p.ThinkEndTagsJSON || got.PeakRSSMiB != 13609 ||
+		got.TotalParamsB != 20.9 || !got.TunedAt.Equal(at) || got.PhaseCapsJSON != p.PhaseCapsJSON {
+		t.Errorf("GetProfile %+v", got)
+	}
+	if _, err := s.GetProfile(ctx, "nope"); !errors.Is(err, ErrNoProfile) {
+		t.Errorf("unknown profile: %v", err)
+	}
+
 	if err := s.PutProfile(ctx, Profile{ID: "x"}); err == nil {
 		t.Error("an incomplete profile was stored")
 	}

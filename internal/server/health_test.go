@@ -102,7 +102,7 @@ func TestHealthEveryField(t *testing.T) {
 		Model: func() string { return "qwen3-coder-30b-iq3xxs" },
 		Now:   func() time.Time { return t0 },
 	}
-	rec, body := get(t, NewHandler(testGuard(), h), "GET", "/v1/health")
+	rec, body := get(t, NewHandler(testGuard(), h, nil), "GET", "/v1/health")
 	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/json" {
 		t.Fatalf("status %d, type %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
@@ -130,7 +130,7 @@ func TestHealthMissingSensorsAreNull(t *testing.T) {
 	empty := t.TempDir()
 	h := &Health{Proc: filepath.Join(empty, "proc"), NetRoot: filepath.Join(empty, "net"),
 		Sensors: llama.Sensors{Root: filepath.Join(empty, "hwmon")}}
-	rec, body := get(t, NewHandler(testGuard(), h), "GET", "/v1/health")
+	rec, body := get(t, NewHandler(testGuard(), h, nil), "GET", "/v1/health")
 	if rec.Code != 200 {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
@@ -200,7 +200,7 @@ func TestWirelessNoise(t *testing.T) {
 
 func TestOnlyHealthIsServed(t *testing.T) {
 	proc, hwmon, net := fullTree(t)
-	h := NewHandler(testGuard(), &Health{Proc: proc, NetRoot: net, Sensors: llama.Sensors{Root: hwmon}})
+	h := NewHandler(testGuard(), &Health{Proc: proc, NetRoot: net, Sensors: llama.Sensors{Root: hwmon}}, nil)
 	if rec, _ := get(t, h, "HEAD", "/v1/health"); rec.Code != 200 {
 		t.Errorf("HEAD /v1/health: %d", rec.Code)
 	}

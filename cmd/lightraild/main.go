@@ -22,6 +22,7 @@ import (
 	"github.com/coltonBelfils/lightrail/internal/sandbox"
 	"github.com/coltonBelfils/lightrail/internal/server"
 	"github.com/coltonBelfils/lightrail/internal/store"
+	"github.com/coltonBelfils/lightrail/internal/tuner"
 	"github.com/coltonBelfils/lightrail/internal/version"
 )
 
@@ -87,43 +88,54 @@ func daemon(cfgPath string, stderr io.Writer, log *slog.Logger) error {
 	// in llama/ (§9.3). Started by hand, the daemon has no delegation and
 	// llama-server stays in the daemon's own cgroup.
 	llamaCgroup := ""
+	var llamaCg *sandbox.Cgroup
 	if os.Getenv("INVOCATION_ID") != "" {
 		tree, err := sandbox.Setup()
 		if err != nil {
 			return fmt.Errorf("cgroups: %w", err)
 		}
-		llamaCgroup = tree.Llama.Path
+		llamaCgroup, llamaCg = tree.Llama.Path, tree.Llama
 	} else {
 		log.Warn("not started by systemd: no cgroup tree, llama-server runs in the daemon's cgroup")
 	}
 
-	profile, haveModel, err := st.ActiveProfile(ctx)
-	if err != nil {
-		return fmt.Errorf("active model profile: %w", err)
+	slots := filepath.Join(dir, "kv_slots")
+	if err := os.MkdirAll(slots, 0o750); err != nil {
+		return err
 	}
-	var model server.Model
-	modelID := ""
-	if haveModel {
-		slots := filepath.Join(dir, "kv_slots")
-		if err := os.MkdirAll(slots, 0o750); err != nil {
-			return err
-		}
-		model = &llama.Supervisor{
-			Config:       serverConfig(cfg, profile, slots),
-			PinnedCommit: cfg.Llama.PinnedCommit,
-			Cgroup:       llamaCgroup,
-			Log:          stderr,
-			Pause: func(ctx context.Context, detail string) error {
-				return st.PauseQueue(ctx, store.PauseLlamaCrash, detail)
-			},
-			Events: func(e llama.SupervisorEvent) {
-				log.Info("llama-server "+e.Kind, "pid", e.PID, "err", e.Err, "delay", e.Delay)
-			},
-		}
-		modelID = profile.ID
-		log.Info("active model", "id", profile.ID, "gguf", profile.GGUFPath)
-	} else {
-		log.Warn("no active model profile; serving /v1/health only")
+	// The host runs the primary's llama-server, loads a new primary between
+	// runs, and gives the memory up to onboarding jobs (§11.5).
+	host := &server.ModelHost{
+		Active: st.ActiveProfile,
+		New: func(p store.ServerProfile) server.Model {
+			log.Info("active model", "id", p.ID, "gguf", p.GGUFPath)
+			return &llama.Supervisor{
+				Config:       serverConfig(cfg, p, slots),
+				PinnedCommit: cfg.Llama.PinnedCommit,
+				Cgroup:       llamaCgroup,
+				Log:          stderr,
+				Pause: func(ctx context.Context, detail string) error {
+					return st.PauseQueue(ctx, store.PauseLlamaCrash, detail)
+				},
+				Events: func(e llama.SupervisorEvent) {
+					log.Info("llama-server "+e.Kind, "pid", e.PID, "err", e.Err, "delay", e.Delay)
+				},
+			}
+		},
+		Log: log,
+	}
+	admin := &server.Admin{
+		Store: st, Host: host, LlamaCommit: cfg.Llama.PinnedCommit, MinCtx: cfg.Llama.MinCtx,
+		SandboxMemMiB: cfg.Sandbox.DefaultMemMiB, Ctx: ctx, Log: log,
+		NewOnboarding: func(logf func(string, ...any)) server.Onboarding {
+			return &tuner.Onboarder{
+				Base: llama.ServerConfig{Bin: cfg.Llama.Bin, Host: cfg.Llama.Host, Port: cfg.Llama.Port,
+					ThreadsGen: 8, ThreadsBatch: 8, SlotSavePath: slots},
+				Limits: llama.MemLimitsFrom(cfg.Watchdog, cfg.Sandbox.DefaultMemMiB),
+				Cgroup: llamaCg,
+				Log:    logf,
+			}
+		},
 	}
 
 	binder := &server.Binder{
@@ -133,9 +145,9 @@ func daemon(cfgPath string, stderr io.Writer, log *slog.Logger) error {
 		Allowed: cfg.Server.AllowedHosts, Port: cfg.Server.Port,
 		Tailnet: binder.HostNames, MagicDNS: (&server.MagicDNS{}).Name, Log: log,
 	}
-	health := &server.Health{Store: st, Model: func() string { return modelID }}
+	health := &server.Health{Store: st, Model: host.ActiveID}
 	srv := &http.Server{
-		Handler:           server.NewHandler(guard, health),
+		Handler:           server.NewHandler(guard, health, admin),
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
@@ -155,7 +167,7 @@ func daemon(cfgPath string, stderr io.Writer, log *slog.Logger) error {
 		})
 	}
 
-	d := &server.Daemon{Notify: notify, WatchdogEvery: every, Serve: serve, Model: model, Log: log}
+	d := &server.Daemon{Notify: notify, WatchdogEvery: every, Serve: serve, Model: host, Step: host.Step, Log: log}
 	return d.Run(ctx)
 }
 

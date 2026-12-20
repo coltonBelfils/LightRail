@@ -334,9 +334,9 @@ Neither run is enough to choose a default model; that waits for `lr model eval` 
      5. **Rewind:** the last pre-turn prompt plus a truncation notice may evaluate at most the notice plus `32`. GLM's notice is a user message (`<|user|>` notice `<|assistant|>`), because the next message closes a GLM message.
      6. **Zone 1 restore:** Zone 1 is saved after a prefill-only request, another prompt takes the slot, Zone 1 is restored, and a compaction-like message is appended. The next request may evaluate at most `2` tokens more than those after the restored ones. If a sliding-window model fails, the check is repeated once with `--swa-full`, and `swa_full = 1` is stored only if that passes.
 
-     The row is written once item 2 has also run. Onboarding a model again (for example after the pin moves) replaces every measured column and keeps the model's role. It clears `eval_pass_rate`, which was measured with the old settings.
+     `lr model onboard` runs these checks right after item 1 and before item 2's search: the search's edit turns need the think profile, and a model the checks refuse should not cost hours of tuning first. A chat format LightRail cannot render is refused before item 1. The row is written once item 2 has also run. Onboarding a model again (for example after the pin moves) replaces every measured column and keeps the model's role. It clears `eval_pass_rate`, which was measured with the old settings.
 
-   From Layer 4 on, `lr model eval` runs the `evals/` suite and records `eval_pass_rate`. Switching models is `lr model activate <id>`, applied between runs.
+   From Layer 4 on, `lr model eval` runs the `evals/` suite and records `eval_pass_rate`. Switching models is `lr model activate <id>`, applied between runs. These commands reach the daemon through the loopback-only routes of §11.5.
 4. **Budget Derivation**: Computes default run budgets from the measured rates:
 
 ```text
@@ -1350,6 +1350,28 @@ A page at `http://lenovo-llm:8420/` shows what LightRail is doing right now. It 
 * `lr watch [run_id]` gives the Now and Timeline views in a terminal. `lr steer <run_id> "..."` and `lr queue` cover the main actions.
 
 ---
+
+### 11.5 Surface 5 — Local Model Administration (`/v1/admin/models*`, loopback only)
+
+`lr model onboard`, `tune`, `list` and `activate` run on `lenovo-llm` itself and call these routes (user decision, LTRL-262). They are served **only to a connection that arrived on the loopback listener from a loopback address**. On the Tailscale listener they do not exist: a tailnet caller gets the same `404` as for any unknown route. Sandboxes cannot reach them either, because they cannot reach the host's loopback (§9). The browser guard (§11) applies as on every route.
+
+lightraild runs each job itself, so it stays the only owner of `llama-server` and the only writer of `state.db`. Onboarding and tuning need the model's memory (§4.3) and the `llama/` and `sandbox/` cgroups only the daemon controls. A job waits for the current run to end, then stops `llama-server` and keeps it stopped while the job runs; the scheduler starts no run meanwhile. When the job ends, whether it succeeded or failed, the primary is loaded again from its profile, with any new settings. Only one job runs at a time.
+
+| Route | Does |
+| :--- | :--- |
+| `GET /v1/admin/models` | Every profile with `id`, `ctx_size`, `eval_only` and `role` (`primary`, `secondary` or empty), plus `loaded` (the profile whose `llama-server` runs now), `reload_pending`, `held` and the current `job`. |
+| `POST /v1/admin/models/onboard` | Body `{"gguf_path": "/abs/file.gguf", "id": "...", "min_ctx": 16384, "allow_small_ctx": false}`; `id` defaults to the file name without `.gguf`, and `min_ctx` to `[llama] min_ctx`. Starts a job that runs §4.3 items 1 to 3 and writes the profile, without a role. `202` with the job. |
+| `POST /v1/admin/models/{id}/tune` | Starts a job that runs item 2 again with the profile's stored context and cache setting, and updates its tuning. `202` with the job. |
+| `POST /v1/admin/models/{id}/activate` | Body `{"role": "primary"}` or `{"role": "secondary"}`. `applies` is `now`, `after_current_run` or `after_current_job` for a primary (loaded between runs), and `next_escalation` for a secondary, which is read when an escalated run is retried. |
+| `GET /v1/admin/models/job` | The current or last job: `id`, `kind` (`onboard` or `tune`), `model`, `state` (`waiting`, `running`, `done` or `failed`), times, `error`, and its last `200` log lines (`log_dropped` counts the earlier ones). `404` before any job. |
+
+Refusals use the error shape and the `invalid_request` code of §11.1, with a message that says what to do:
+* `404` for an unknown profile;
+* `409` for activating an `eval_only` profile, the primary as the secondary, or the secondary as the primary (move or clear the secondary first);
+* `409` for a second job while one has not ended;
+* `400` for a bad body or a path that is not an absolute `.gguf` file.
+
+A job's own failure, such as a refused model or one that does not fit, is the job's `error`, not a refusal.
 
 ## 12. Deployment Layout, Configuration & Systemd Supervision on `lenovo-llm`
 

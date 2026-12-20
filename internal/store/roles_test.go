@@ -94,3 +94,45 @@ func TestSecondaryRole(t *testing.T) {
 		t.Errorf("after clear: %q", got)
 	}
 }
+
+func TestPrimaryRole(t *testing.T) {
+	s := open(t, t.TempDir()+"/state.db")
+	ctx := t.Context()
+	for _, p := range []struct {
+		id         string
+		eval, prim int
+	}{{"qwen3-coder", 0, 1}, {"gpt-oss-20b", 0, 0}, {"deepseek-lite", 0, 0}, {"ling-coder-lite", 1, 0}} {
+		if err := s.Write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`INSERT INTO model_profiles(id, gguf_path, llama_commit, ctx_size, threads_gen, threads_batch,
+				speculative_mode, eval_only, is_active, tuned_at) VALUES (?, '/m.gguf', 'e14727229', 16384, 8, 8, 'none', ?, ?, 'now')`,
+				p.id, p.eval, p.prim)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetSecondary(ctx, "gpt-oss-20b"); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]error{"nope": ErrNoProfile, "ling-coder-lite": ErrEvalOnly, "gpt-oss-20b": ErrIsSecondary} {
+		if err := s.SetPrimary(ctx, id); !errors.Is(err, want) {
+			t.Errorf("SetPrimary(%s): %v, want %v", id, err, want)
+		}
+	}
+	if err := s.SetPrimary(ctx, "deepseek-lite"); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := s.Roles(ctx)
+	if err != nil || rs[0].ID != "deepseek-lite" || !rs[0].Primary || rs[1].ID != "gpt-oss-20b" || !rs[1].Secondary {
+		t.Fatalf("roles %+v %v", rs, err)
+	}
+	for _, r := range rs[2:] {
+		if r.Primary || r.Secondary {
+			t.Errorf("%+v", r)
+		}
+	}
+	p, ok, err := s.ActiveProfile(ctx)
+	if !ok || err != nil || p.ID != "deepseek-lite" {
+		t.Fatalf("active %+v %v %v", p, ok, err)
+	}
+}
