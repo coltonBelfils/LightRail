@@ -1,0 +1,52 @@
+loading /var/lib/lightrail/models/Qwen3-Coder-30B-A3B-Instruct-UD-IQ3_XXS.gguf into /sys/fs/cgroup/lightrail.slice/lr-q4-qwen.service/llama ...
+healthy after 11 s
+   11.0 s  phase loaded
+   31.0 s  phase fill
+turn  1: ctx  3145 new  3145 prompt_n  3145 gen  16 17.8/4.5 tok/s
+turn  2: ctx  6127 new  2982 prompt_n  2967 gen  16 12.3/3.6 tok/s
+turn  3: ctx 10653 new  4526 prompt_n  4511 gen  16 9.1/2.6 tok/s
+turn  4: ctx 13973 new  3320 prompt_n  3305 gen  16 7.0/2.2 tok/s
+turn  5: ctx 15845 new  1872 prompt_n  1857 gen  16 6.1/2.0 tok/s
+turn  6: ctx 16059 new   214 prompt_n   199 gen  16 5.6/2.0 tok/s
+context holds 16077 of 16384 tokens
+ 1792.1 s  phase full
+ 1822.1 s  phase helper-start
+helper: touched 760 MiB, cgroup 765 MiB
+ 1822.4 s  phase helper
+ 1852.4 s  phase helper-gen
+turn  7: ctx 16096 new    37 prompt_n    22 gen  64 6.2/2.3 tok/s
+ 1883.3 s  phase helper
+ 1913.4 s  phase after-helper
+ 1933.4 s  phase save
+save: saved 16159 tokens, 1160 MiB, server 703 ms, wall 705 ms
+ 1934.1 s  phase after-save
+ 1964.2 s  phase before-helper-save
+ 1974.2 s  phase helper-start
+helper: touched 757 MiB, cgroup 765 MiB
+ 1974.5 s  phase helper-hold
+ 1984.5 s  phase helper-save
+helper-save: saved 16159 tokens, 1160 MiB, server 731 ms, wall 733 ms
+ 1985.2 s  phase helper-after-save
+ 2015.2 s  phase end
+
+Qwen3-Coder-30B-A3B-Instruct-UD-IQ3_XXS.gguf at 16384 (filled 16162): llama/ memory.peak 14846 MiB, unit memory.peak 14858 MiB
+phase                    s min avail    llama    hwm  sandbox   dirty  majflt   uswap  hswap   some   full
+load                    11      1606    14834      0        0      18       3       0      0   2.12   2.12
+loaded                  20      1606    14788  13506        0       0       0       0      0   2.12   2.12
+fill                  1761      1326    14846  13784        0       1       0       0      0   0.28   0.28
+full                    30      1325    14788  13784        0       0       0       0      0   0.00   0.00
+helper-start           152       939    14410  13792      393       0       0       0      0   0.00   0.00
+helper                  91       551    14045  13785      765       0       0       0      0   0.00   0.00
+helper-gen              31       550    14043  13785      765       0       0       0      0   0.00   0.00
+after-helper            20      1318    14038  13785        0       0       0       0      0   0.00   0.00
+save                     1      1305    14798  13793        0     193       0       0      0   0.00   0.00
+after-save              30      1307    14797  13792        0       0       0       0      0   0.00   0.00
+before-helper-save      10      1331    14038  13792        0       0       0       0      0   0.00   0.00
+helper-hold             10       531    14025  13792      765       0       0       0      0   0.00   0.00
+helper-save              0       517    14035  13793      764      86       0       0      0   0.00   0.00
+helper-after-save       30       531    14035  13793      764      57       0       0      0   0.18   0.18
+end                     10      1290    14035  13793        0      37       0       0      0   0.00   0.00
+helper helper: touched 760 MiB, cgroup 765 MiB, peak 765 MiB, events map[high:0 low:0 max:0 oom:0 oom_group_kill:0 oom_kill:0]
+helper helper-save: touched 757 MiB, cgroup 765 MiB, peak 765 MiB, events map[high:0 low:0 max:0 oom:0 oom_group_kill:0 oom_kill:0]
+llama/ memory.events map[high:0 low:0 max:0 oom:0 oom_group_kill:0 oom_kill:0]
+unit memory.events map[high:0 low:0 max:0 oom:0 oom_group_kill:0 oom_kill:0]

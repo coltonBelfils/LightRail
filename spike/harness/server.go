@@ -30,6 +30,7 @@ type ServerOptions struct {
 	Cache                            CacheSettings // empty fields: §4.1's q8_0 and on
 	Checkpoints                      string        // --ctx-checkpoints; empty: §4.1's 2
 	Extra                            []string      // e.g. --swa-full; never a flag set above
+	CgroupDir                        string        // start llama-server in this cgroup (CLONE_INTO_CGROUP, §9.3)
 }
 
 // override returns c with the fields set in o replacing its own.
@@ -65,11 +66,12 @@ func (c CacheSettings) withDefaults() CacheSettings {
 
 // Server is a llama-server process started with the §4.1 flags.
 type Server struct {
-	URL  string
-	args []string
-	log  *os.File
-	cmd  *exec.Cmd
-	done chan error
+	URL    string
+	args   []string
+	cgroup string
+	log    *os.File
+	cmd    *exec.Cmd
+	done   chan error
 }
 
 func NewServer(modelPath, logPath string, o ServerOptions) (*Server, error) {
@@ -98,9 +100,10 @@ func NewServer(modelPath, logPath string, o ServerOptions) (*Server, error) {
 		args = append(args, "-ub", strconv.Itoa(c.UBatch))
 	}
 	return &Server{
-		URL:  fmt.Sprintf("http://127.0.0.1:%d", o.Port),
-		args: append(args, o.Extra...),
-		log:  log,
+		URL:    fmt.Sprintf("http://127.0.0.1:%d", o.Port),
+		args:   append(args, o.Extra...),
+		log:    log,
+		cgroup: o.CgroupDir,
 	}, nil
 }
 
@@ -109,6 +112,14 @@ func (s *Server) Start(ctx context.Context, c *Client, timeout time.Duration) (t
 	fmt.Fprintln(s.log, llamaServer, strings.Join(s.args, " "))
 	s.cmd = exec.Command(llamaServer, s.args...)
 	s.cmd.Stdout, s.cmd.Stderr = s.log, s.log
+	if s.cgroup != "" {
+		fd, err := syscall.Open(s.cgroup, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+		if err != nil {
+			return 0, err
+		}
+		defer syscall.Close(fd)
+		s.cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: fd}
+	}
 	if err := s.cmd.Start(); err != nil {
 		return 0, err
 	}
@@ -135,6 +146,14 @@ func (s *Server) Start(ctx context.Context, c *Client, timeout time.Duration) (t
 		}
 	}
 	return 0, fmt.Errorf("llama-server not healthy after %s", timeout)
+}
+
+// PID is the llama-server process ID, or 0 before Start.
+func (s *Server) PID() int {
+	if s.cmd == nil || s.cmd.Process == nil {
+		return 0
+	}
+	return s.cmd.Process.Pid
 }
 
 // Stop ends the server: SIGTERM, then SIGKILL after 30 s.

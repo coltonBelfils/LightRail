@@ -61,6 +61,13 @@
 //	go run ./spike/harness -model gpt-oss -out ~/spike/logs/q3b -thinkcap
 //	go run ./spike/harness -model glm -out ~/spike/logs/q3b -thinkcap
 //
+// Memory check (§13 item 0.4, Question 4): -memprobe fills the context,
+// runs a 768 MiB helper in a sandbox cgroup and saves the slot, sampling
+// MemAvailable, the cgroups and PSI. It must run in a delegated unit like
+// §12.2's lightraild.service; spike/q4-run.sh starts one:
+//
+//	spike/q4-run.sh lr-q4-qwen -memprobe -model qwen3-coder -context LIGHTRAIL_SPEC.md -chunk-bytes 12000
+//
 // A profile's cache settings replace §4.1's (qwen3-coder: flash attention
 // off, f16 V cache, -ub 128), and -fa, -ctk, -ctv and -ub override the
 // profile. Each flag is passed once: llama-server deprecates repeats. For
@@ -123,11 +130,18 @@ func run() error {
 	turnSet := flag.String("turn-set", "default", "user turns: default, or unicode (emoji, CJK, quoted delimiters)")
 	thinkcap := flag.Bool("thinkcap", false, "Question 3b: run the think-cap probes (gpt-oss, glm), then exit")
 	probe := flag.String("probe", "", "-thinkcap: run only the probes whose name starts with this")
+	memprobe := flag.Bool("memprobe", false, "Question 4: peak memory at full context with a 768 MiB sandbox command (run in a delegated unit; see memprobe.go)")
+	sandboxMiB := flag.Int("sandbox-mib", 768, "-memprobe: the helper's cgroup memory.max, which it fills")
+	hold := flag.Duration("hold", time.Minute, "-memprobe: how long the first helper holds its memory")
+	touchMiB := flag.Int("touch-mib", 0, "internal: run as -memprobe's helper")
 	flag.Func("server-arg", "extra llama-server flag, repeatable (e.g. -server-arg=--swa-full)", func(v string) error {
 		o.Extra = append(o.Extra, v)
 		return nil
 	})
 	flag.Parse()
+	if *touchMiB > 0 {
+		return touchMain(*touchMiB)
+	}
 
 	p, ok := profiles[*model]
 	msgs := userTurns
@@ -187,6 +201,44 @@ func run() error {
 		}
 		fmt.Printf("healthy after %.0f s\n", took.Seconds())
 		return nil
+	}
+	if *memprobe {
+		if *url != "" || len(contextFiles) == 0 {
+			return fmt.Errorf("-memprobe starts its own llama-server and needs -context")
+		}
+		tree, err := setupCgroups()
+		if err != nil {
+			return err
+		}
+		o.CgroupDir = tree.llama
+		if srv, err = NewServer(p.File, stem+".server.log", o); err != nil {
+			return err
+		}
+		defer srv.Stop()
+		client.URL = srv.URL
+		turnLog, err := os.Create(stem + ".turns.jsonl")
+		if err != nil {
+			return err
+		}
+		defer turnLog.Close()
+		chunkLog, err := os.Create(stem + ".chunks.jsonl")
+		if err != nil {
+			return err
+		}
+		defer chunkLog.Close()
+		r := &memRun{client: client, profile: p, tree: tree, srv: srv, ctxSize: o.Ctx, parts: msgs,
+			tag: filepath.Base(stem), stem: stem, chunkLog: chunkLog, sandbox: *sandboxMiB, hold: *hold,
+			turnLog: func(t Turn) error {
+				line, err := MarshalLine(t)
+				if err != nil {
+					return err
+				}
+				_, err = turnLog.Write(line)
+				fmt.Printf("turn %2d: ctx %5d new %5d prompt_n %5d gen %3d %.1f/%.1f tok/s\n",
+					t.Turn, t.PromptLen, t.NewTokens, t.PromptN, t.NTokens, t.PromptPerSecond, t.PredictedPerSecond)
+				return err
+			}}
+		return r.run(ctx)
 	}
 	if *url == "" {
 		defer func() { srv.Stop() }()
