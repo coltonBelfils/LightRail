@@ -188,3 +188,16 @@ func (g *ggufReader) array() any {
 	}
 	return numbers
 }
+
+// Architecture is general.architecture, such as "qwen3moe" or "gpt-oss".
+func (m *Model) Architecture() string { return m.arch() }
+
+// ChatTemplate is tokenizer.chat_template, or "" if the file has none.
+func (m *Model) ChatTemplate() string {
+	s, _ := m.meta["tokenizer.chat_template"].(string)
+	return s
+}
+
+// SlidingWindow reports a sliding-window or hybrid attention model, whose
+// KV restore may need --swa-full (§4.3 item 3).
+func (m *Model) SlidingWindow() bool { return m.get("attention.sliding_window") != nil }

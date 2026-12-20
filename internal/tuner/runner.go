@@ -15,32 +15,6 @@ import (
 	"github.com/coltonBelfils/lightrail/internal/sandbox"
 )
 
-// Template is a model's chat format, as the trusted text around each
-// message.
-type Template struct {
-	Open      func(system string) string // the start of the conversation, system message included
-	UserStart string
-	UserEnd   string // through the start of the assistant's turn
-}
-
-// ChatML is Qwen3-Coder's format.
-var ChatML = Template{
-	Open:      func(system string) string { return "<|im_start|>system\n" + system + "<|im_end|>\n" },
-	UserStart: "<|im_start|>user\n",
-	UserEnd:   "<|im_end|>\n<|im_start|>assistant\n",
-}
-
-// HarmonyChat is gpt-oss's format, at low reasoning effort (Question 3b).
-var HarmonyChat = Template{
-	Open: func(system string) string {
-		return "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\n\nReasoning: low\n\n" +
-			"# Valid channels: analysis, final. Channel must be included for every message.<|end|>" +
-			"<|start|>developer<|message|># Instructions\n\n" + system + "<|end|>"
-	},
-	UserStart: "<|start|>user<|message|>",
-	UserEnd:   "<|end|><|start|>assistant",
-}
-
 const editSystem = `You are a coding agent. Answer with exactly one JSON action: ` +
 	`{"tool": "edit", "args": {...}}. To change existing code use {"op": "replace_text", "path", "old_block", "new_block"}, ` +
 	`where old_block occurs exactly once in the file. To add a file use {"op": "create", "path", "content"}.`
@@ -154,7 +128,7 @@ var _ Runner = (*ServerRunner)(nil)
 type ServerRunner struct {
 	Cgroup      *sandbox.Cgroup
 	Think       llama.ThinkProfile
-	Template    Template
+	Format      Format
 	ThinkTokens int // default 250, ACT's MaxThinkTokens
 	// ActionTokens is at most 1,024 (§4.3 item 2).
 	ActionTokens int
@@ -209,7 +183,7 @@ func (r *ServerRunner) Start(ctx context.Context, cfg llama.ServerConfig) error 
 		err := r.client.Health(hctx)
 		cancel()
 		if err == nil {
-			return nil
+			return r.Format.SetEOG(ctx, r.client)
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("not healthy after %s: %v", timeout, err)
@@ -246,8 +220,8 @@ func (r *ServerRunner) tokens(ctx context.Context, parts ...string) ([]int, erro
 
 // Warm keeps the model generating free text for d.
 func (r *ServerRunner) Warm(ctx context.Context, d time.Duration) error {
-	prompt, err := r.tokens(ctx, r.Template.Open("You are a helpful assistant."), r.Template.UserStart,
-		"Explain, step by step and at length, how a Go map grows when it fills up.", r.Template.UserEnd)
+	prompt, err := r.tokens(ctx, r.Format.System("You are a helpful assistant."), r.Format.UserStart,
+		"Explain, step by step and at length, how a Go map grows when it fills up.", r.Format.UserEnd)
 	if err != nil {
 		return err
 	}
@@ -269,12 +243,12 @@ func (r *ServerRunner) Edit(ctx context.Context, task EditTask, depth int) (Samp
 	if !ok {
 		return Sample{}, fmt.Errorf("no fixture for task %q", task.Name)
 	}
-	head, err := r.tokens(ctx, r.Template.Open(editSystem), r.Template.UserStart, "Other files of the repository, for reference:\n\n")
+	head, err := r.tokens(ctx, r.Format.System(editSystem), r.Format.UserStart, "Other files of the repository, for reference:\n\n")
 	if err != nil {
 		return Sample{}, err
 	}
 	r.seq++
-	body, err := r.tokens(ctx, fmt.Sprintf("\nRequest %d. File %s:\n\n```go\n%s```\n\n%s", r.seq, fx.path, fx.file, fx.ask), r.Template.UserEnd)
+	body, err := r.tokens(ctx, fmt.Sprintf("\nRequest %d. File %s:\n\n```go\n%s```\n\n%s", r.seq, fx.path, fx.file, fx.ask), r.Format.UserEnd)
 	if err != nil {
 		return Sample{}, err
 	}
@@ -338,3 +312,6 @@ func checkEdit(tr llama.TurnResult, fx editFixture) error {
 	}
 	return fx.check(a.Args)
 }
+
+// Client is the running llama-server's client, nil before Start.
+func (r *ServerRunner) Client() *llama.Client { return r.client }

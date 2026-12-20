@@ -87,3 +87,67 @@ func TestUpdateTuning(t *testing.T) {
 		t.Errorf("unknown profile: %v", err)
 	}
 }
+
+func TestPutProfile(t *testing.T) {
+	s := open(t, t.TempDir()+"/state.db")
+	ctx := t.Context()
+	str := func(s string) *string { return &s }
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	p := Profile{ID: "gpt-oss-20b", GGUFPath: "/m/gpt-oss.gguf", LlamaCommit: "e14727229", TotalParamsB: 20.9,
+		ActiveParamsB: 3.6, CtxSize: 16384, SandboxMemMiB: 768,
+		Tuning: Tuning{ThreadsGen: 8, ThreadsBatch: 8, KVTypeK: "q8_0", KVTypeV: "q8_0", FlashAttn: true, UBatch: 512,
+			SpecType: "ngram-mod", SpecNgramModNMin: 8, SpecNgramModNMax: 16, AvgGenTPS: 5.7, AvgPromptTPS: 17.9},
+		ThinkStartTag:       str("<|channel|>analysis<|message|>"),
+		ThinkEndTagsJSON:    str(`["<|end|><|start|>assistant<|channel|>final<|message|>","<|constrain|>"]`),
+		GrammarTriggersJSON: str(`[{"type":1,"value":"<|channel|>final<|message|>"},{"type":1,"value":"<|constrain|>"}]`),
+		PreservedTokensJSON: str(`["<|start|>","<|end|>","<|channel|>","<|message|>","<|constrain|>"]`),
+		PhaseCapsJSON:       `{"max_act_turns":10}`, PeakRSSMiB: 13609, TunedAt: at}
+	if err := s.PutProfile(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE model_profiles SET is_secondary = 1, eval_pass_rate = 0.75 WHERE id = 'gpt-oss-20b'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	type row struct {
+		start, triggers, caps sql.NullString
+		nmin                  sql.NullInt64
+		total                 sql.NullFloat64
+		rate                  sql.NullFloat64
+		fa, cb, sec, ctx      int
+		at                    string
+	}
+	get := func() row {
+		var r row
+		if err := s.Read().QueryRowContext(ctx, `SELECT think_start_tag, grammar_triggers_json, phase_caps_json,
+			spec_ngram_mod_n_min, total_params_b, eval_pass_rate, flash_attn, client_budget, is_secondary, ctx_size, tuned_at
+			FROM model_profiles WHERE id = 'gpt-oss-20b'`).Scan(&r.start, &r.triggers, &r.caps, &r.nmin, &r.total,
+			&r.rate, &r.fa, &r.cb, &r.sec, &r.ctx, &r.at); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r := get()
+	if r.start.String != *p.ThinkStartTag || r.triggers.String != *p.GrammarTriggersJSON || r.caps.String != p.PhaseCapsJSON ||
+		r.nmin.Int64 != 8 || r.total.Float64 != 20.9 || r.fa != 1 || r.cb != 0 || r.at != "2026-12-20T09:00:00Z" {
+		t.Fatalf("row %+v", r)
+	}
+
+	// Onboarding again replaces the measured columns, keeps the role and
+	// clears the old eval rate; nil think fields are NULL.
+	p.CtxSize, p.ThinkStartTag, p.GrammarTriggersJSON, p.ClientBudget = 12288, nil, nil, true
+	p.Tuning.SpecType, p.Tuning.SpecNgramModNMin, p.Tuning.SpecNgramModNMax = "none", 0, 0
+	if err := s.PutProfile(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	r = get()
+	if r.start.Valid || r.triggers.Valid || r.nmin.Valid || r.rate.Valid || r.sec != 1 || r.ctx != 12288 || r.cb != 1 {
+		t.Fatalf("replaced row %+v", r)
+	}
+
+	if err := s.PutProfile(ctx, Profile{ID: "x"}); err == nil {
+		t.Error("an incomplete profile was stored")
+	}
+}
