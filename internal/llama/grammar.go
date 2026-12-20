@@ -45,15 +45,20 @@ var ThinkHeader = TriggerHeader("</think>")
 // sequence's <|channel|>final<|message|> or the model's own <|constrain|>,
 // optionally followed by a content type ("json<|message|>"); a longer
 // header is forced into this short form.
-var HarmonyHeader = Header{
-	alternatives: []string{gbnfLiteral("<|channel|>final<|message|>"), gbnfLiteral("<|constrain|>") + " ctype?"},
-	rules:        []string{`ctype ::= [a-zA-Z]{1,8} ` + gbnfLiteral("<|message|>")},
-}
+var HarmonyHeader = TriggerHeader("<|channel|>final<|message|>", constrainTag)
+
+const constrainTag = "<|constrain|>"
 
 // TriggerHeader is a header that accepts any of the given trigger texts.
+// Harmony's <|constrain|> may be followed by a content type.
 func TriggerHeader(triggers ...string) Header {
 	var h Header
 	for _, t := range triggers {
+		if t == constrainTag {
+			h.alternatives = append(h.alternatives, gbnfLiteral(t)+" ctype?")
+			h.rules = []string{`ctype ::= [a-zA-Z]{1,8} ` + gbnfLiteral("<|message|>")}
+			continue
+		}
 		h.alternatives = append(h.alternatives, gbnfLiteral(t))
 	}
 	return h

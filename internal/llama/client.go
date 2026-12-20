@@ -225,7 +225,7 @@ type Result struct {
 	Tokens      []int
 	Text        string
 	EOGStripped bool
-	StopType    string // "eos", "limit" or "word"
+	StopType    string // "eos", "limit", "word", or StopClient
 	Truncated   bool   // the server truncated the prompt
 	Timings     Timings
 	Gaps        []Gap // in stream order
@@ -258,10 +258,18 @@ type ServerError struct{ Body string }
 
 func (e *ServerError) Error() string { return "llama-server /completion: " + e.Body }
 
+// ErrStopStream, returned by an onDelta callback, ends generation where it
+// is and keeps what arrived: Complete then returns the result so far with
+// StopType StopClient and no error.
+var ErrStopStream = errors.New("stop the stream")
+
+// StopClient is the StopType of a result that the client stopped.
+const StopClient = "client"
+
 // Complete posts req and streams it. onDelta, if not nil, sees every chunk
 // in order; an error from it abandons the request (the connection is
-// closed, which aborts generation) and is returned. Cancelling ctx does the
-// same.
+// closed, which aborts generation) and is returned, except ErrStopStream.
+// Cancelling ctx does the same.
 func (c *Client) Complete(ctx context.Context, req Request, onDelta func(Delta) error) (Result, error) {
 	start := time.Now()
 	body, err := req.body()
@@ -304,7 +312,12 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(Delta) 
 			return Result{}, err
 		}
 		if onDelta != nil && (d.Progress != nil || len(d.Tokens) > 0 || d.Content != "") {
-			if err := onDelta(d); err != nil {
+			if err := onDelta(d); errors.Is(err, ErrStopStream) {
+				cancel()
+				res, err := col.stopped(c.EOG)
+				res.Elapsed = time.Since(start)
+				return res, err
+			} else if err != nil {
 				return Result{}, err
 			}
 		}
@@ -370,6 +383,13 @@ func (c *collector) add(ch chunk) (Delta, error) {
 
 // received counts the IDs the server has generated so far, sent or not.
 func (c *collector) received() int { return len(c.tokens) + c.lost }
+
+// stopped is the result of a stream the client stopped: there is no final
+// chunk, so no timings, and the server may have generated more than it sent.
+func (c *collector) stopped(eog map[int]bool) (Result, error) {
+	c.final = &chunk{StopType: StopClient, TokensPredicted: c.received()}
+	return c.finish(eog)
+}
 
 func (c *collector) finish(eog map[int]bool) (Result, error) {
 	if c.final == nil {
