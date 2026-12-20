@@ -1,0 +1,9 @@
+root ::= ("</think>") ws action
+action ::= "{" ws "\"tool\"" ws ":" ws (tool-commit-plan) (ws "," ws note)? ws "}"
+tool-commit-plan ::= "\"commit_plan\"" ws "," ws "\"args\"" ws ":" ws "{" ws "\"hypothesis\"" ws ":" ws string ws "," ws "\"target_files\"" ws ":" ws strings1 ws "," ws "\"planned_edits\"" ws ":" ws strings1 ws "}"
+note ::= "\"note\"" ws ":" ws "{" ws "\"slot\"" ws ":" ws ("\"plan\"" | "\"interfaces\"" | "\"invariants\"") ws "," ws "\"text\"" ws ":" ws string ws "}"
+strings ::= "[" ws (string (ws "," ws string)*)? ws "]"
+strings1 ::= "[" ws string (ws "," ws string)* ws "]"
+string ::= "\"" char* "\""
+char ::= [^"\\\x7F\x00-\x1F] | "\\" (["\\/bnfrt] | "u" [0-9a-fA-F]{4})
+ws ::= [ \t\n]{0,2}

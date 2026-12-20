@@ -697,6 +697,16 @@ Only turns in which the model generates an action count toward these caps and `m
 * `edit.op` is one of `replace_text`, `replace_symbol`, `insert_after`, `create`, `delete`. The grammar gives each `op` its own argument shape.
 * ACT includes reading and searching because the model must see current text to match `old_block`, and must be able to re-read its own edits.
 * The action envelope is `{"tool": ..., "args": {...}, "note"?: {"slot": "plan|interfaces|invariants", "text": ...}}`. `note` replaces `mem_write`.
+* Argument shapes, keys in this order (`internal/llama/grammar.go`; `?` marks an optional key):
+  * `code_read`: `{path, outline: true}`, `{path, symbol}` or `{path, lines: [start, end]}` (1-based).
+  * `code_search`: `{query, kind, path_glob?}`. `lookup`: `{source, query, lang?}`.
+  * `run_probe`: `{inspect_id, args: {...}}` or `{code, lang?}` for scratch code.
+  * `push_focus`: `{goal, max_turns?}` with `max_turns` `1`–`5`. `pop_focus`: `{summary, pin_to_interfaces?: [signature, ...]}`.
+  * `commit_plan`: `{hypothesis, target_files: [path, ...], planned_edits: [text, ...]}`, each list non-empty.
+  * `edit`: `{op: "replace_text", path, old_block, new_block}`, `{op: "replace_symbol", path, symbol_path, new_source}`, `{op: "insert_after", path, anchor_symbol, new_source}`, `{op: "create", path, content}` or `{op: "delete", path}`.
+  * `bank_apply`: `{id, args: {...}}`. `rollback_attempt`: `{}`. `ready_to_verify`: `{targeted_tests?: [name or regex, ...]}`.
+  * The forced `commit_plan` turn's grammar allows only `commit_plan`. A focus frame at depth `3`, or after `MaxFrameTurns` is used up, has no `push_focus`.
+  * Length limits other than REVIEW's `evidence` (such as `goal`'s `100` tokens) are checked by the engine, not the grammar; `n_predict` bounds the whole action.
 * REVIEW has no tools. `acceptance_criteria` is a list of at most 12 strings, one criterion each; a longer list or a single string is rejected at submission with `invalid_criteria`, and LightRail never splits text itself. The REVIEW grammar accepts exactly one entry per criterion, in order: `[{id, status: "met" | "unmet" | "unverified", evidence}]`, where `id` is the criterion's 1-based position and `evidence` is at most 120 characters, so 12 entries fit in REVIEW's `768` action tokens. LightRail adds the criterion text to the receipt. If the list is empty or missing, REVIEW gets one criterion: "The change does what the description asks." An `unmet` entry triggers one return to `PLAN` if budget remains (else `escalated: criteria_unmet`). A second `REVIEW` pass with any `unmet` criterion always escalates; `unverified` is allowed when `verify_cmds` pass and is flagged in `criteria_json`.
 
 ### 8.2 What "Done" Means
