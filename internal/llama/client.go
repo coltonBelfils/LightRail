@@ -115,8 +115,9 @@ func (c *Client) TokenizeTrusted(ctx context.Context, text string) ([]int, error
 
 // tokenizeRawUntrusted tokenizes with parse_special false. That alone does
 // not stop special-token injection at the pinned build (§4.1 item 4): only
-// SafeTokenizer, which cuts the text first and checks the result, and the
-// stream's dropped-token repair of the model's own output may call it.
+// SafeTokenizer, which cuts the text first and checks the result, the
+// leak scan (ScanLeaks) and the stream's dropped-token repair of the
+// model's own output may call it.
 func (c *Client) tokenizeRawUntrusted(ctx context.Context, text string) ([]int, error) {
 	return c.tokenize(ctx, text, false)
 }
