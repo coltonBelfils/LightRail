@@ -1,0 +1,6 @@
+# /etc/systemd/system/lightrail.slice
+[Unit]
+Description=LightRail Memory-Protected Appliance Slice
+
+[Slice]
+MemoryLow=14000M

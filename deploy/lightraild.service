@@ -1,0 +1,39 @@
+# /etc/systemd/system/lightraild.service
+[Unit]
+Description=LightRail Coding Harness & Exocortex Appliance
+After=network-online.target tailscaled.service ollama.service
+Wants=network-online.target tailscaled.service
+# Two loaded 13 GB models would exhaust RAM; After= ensures ollama stops before lightraild starts.
+# Conflicts= works both ways: starting ollama also stops lightraild. Keep ollama.service disabled (§12.3).
+Conflicts=ollama.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+Slice=lightrail.slice
+User=lightrail
+Group=lightrail
+Environment="GOMEMLIMIT=64MiB"
+ExecStart=/usr/local/bin/lightraild --config /etc/lightrail/lightrail.toml
+Restart=always
+RestartSec=3s
+TimeoutStartSec=120s
+WatchdogSec=30s
+TimeoutStopSec=60s
+StateDirectory=lightrail
+CacheDirectory=lightrail
+
+# Let lightraild manage its own child cgroups (§9.3).
+Delegate=cpu memory pids
+DelegateSubgroup=daemon
+OOMPolicy=continue
+KillMode=control-group
+MemorySwapMax=0
+MemoryLow=14000M
+
+# Protects the daemon and model. Sandboxed processes raise their own score to 800.
+OOMScoreAdjust=-200
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
