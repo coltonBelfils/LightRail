@@ -259,6 +259,7 @@ func TestCapabilitiesProfiles(t *testing.T) {
 		{"qwen", ChatML, false, "<|im_end|>", qwenReply, llama.NonThinking},
 		{"gpt-oss", HarmonyChat, true, "<|return|>", harmonyReply("<|start|>assistant<|channel|>final<|message|>"), llama.Harmony},
 		{"gpt-oss-constrain-header", HarmonyChat, true, "<|return|>", harmonyReply("<|start|>assistant<|channel|>final <|constrain|>json<|message|>"), llama.Harmony},
+		{"gpt-oss-recipient-header", HarmonyChat, true, "<|return|>", harmonyReply("<|start|>assistant<|channel|>commentary to=repo_browser.edit code<|message|>"), llama.Harmony},
 		{"glm", GLMChat, true, "<|user|>", glmReply, llama.ThinkPrefilled},
 		{"think", ChatML, true, "<|im_end|>", thinkReply, llama.ThinkTag},
 	} {
@@ -311,8 +312,8 @@ func TestCapabilitiesHarmonyFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	if *f.ThinkStartTag != "<|channel|>analysis<|message|>" ||
-		*f.ThinkEndTagsJSON != `["<|end|><|start|>assistant<|channel|>final<|message|>","<|constrain|>"]` ||
-		*f.GrammarTriggersJSON != `[{"type":1,"value":"<|channel|>final<|message|>"},{"type":1,"value":"<|constrain|>"}]` ||
+		*f.ThinkEndTagsJSON != `["<|end|><|start|>assistant<|channel|>final<|message|>","<|constrain|>","<|channel|>commentary to"]` ||
+		*f.GrammarTriggersJSON != `[{"type":1,"value":"<|channel|>final<|message|>"},{"type":1,"value":"<|constrain|>"},{"type":1,"value":"<|channel|>commentary to"}]` ||
 		*f.PreservedTokensJSON != `["<|start|>","<|end|>","<|channel|>","<|message|>","<|constrain|>"]` {
 		t.Errorf("%s %s %s %s", *f.ThinkStartTag, *f.ThinkEndTagsJSON, *f.GrammarTriggersJSON, *f.PreservedTokensJSON)
 	}

@@ -67,3 +67,61 @@ func TestThinkProfilesOnTheChosenModels(t *testing.T) {
 		})
 	}
 }
+
+// gpt-oss's tool-call header arms the grammar (LTRL-272). The header is only
+// occasional, so the test makes it likely by biasing against the other two
+// answer headers; the budget and the grammar work as in a normal turn.
+func TestRecipientHeaderOnGptOss(t *testing.T) {
+	ctx := context.Background()
+	c := startTokenizerServer(t, filepath.Join(hostModelDir, hostModels[1].file), "-c", "4096", "-t", "8")
+	if err := Harmony.Check(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	var bias []any
+	for _, text := range []string{"final", constrainTag} {
+		ids, err := c.TokenizeTrusted(ctx, text)
+		if err != nil || len(ids) != 1 {
+			t.Fatalf("%q is tokens %v (%v), want one", text, ids, err)
+		}
+		bias = append(bias, []any{ids[0], -30})
+	}
+	prompt, err := c.TokenizeTrusted(ctx, "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\n"+
+		"Knowledge cutoff: 2024-06\n\nReasoning: low\n\n# Valid channels: analysis, commentary, final. "+
+		"Channel must be included for every message.<|end|><|start|>developer<|message|># Instructions\n\n"+
+		"You edit a Go repository. Answer with one JSON action: {\"tool\": \"edit\", \"args\": {...}}.<|end|>"+
+		"<|start|>user<|message|>Create pad_test.go in internal/pad with a table test for func Pad(n int) int, "+
+		"which rounds n up to a multiple of 256.<|end|><|start|>assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := Harmony
+	old.EndTags, old.Triggers = Harmony.EndTags[:2], Harmony.Triggers[:2]
+	for _, p := range []struct {
+		name    string
+		profile ThinkProfile
+	}{{"old", old}, {"new", Harmony}} {
+		seen, bad := 0, 0
+		for seed := range 8 {
+			tr, err := p.profile.RunTurn(ctx, c, prompt, TurnSpec{Phase: PhaseAct, Think: 250, Action: 1024,
+				Sampling: map[string]any{"temperature": 0.7, "seed": seed, "logit_bias": bias}}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := tr.Last().Text
+			a, err := tr.Action()
+			t.Logf("%s seed %d: guarded %v, truncated %v, action error %v: %.400q", p.name, seed, tr.Unarmed != nil, tr.Truncated, err, text)
+			if !strings.Contains(text, recipientTag+"=") || tr.Truncated {
+				continue
+			}
+			seen++
+			var action struct{ Tool string }
+			if err != nil || json.Unmarshal(a, &action) != nil || action.Tool == "" {
+				bad++
+			}
+		}
+		t.Logf("%s profile: %d turns with a recipient header, %d without a valid action", p.name, seen, bad)
+		if p.name == "new" && (seen == 0 || bad > 0) {
+			t.Errorf("want at least one recipient header and a valid action after each")
+		}
+	}
+}

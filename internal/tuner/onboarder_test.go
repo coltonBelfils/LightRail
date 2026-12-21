@@ -175,7 +175,7 @@ func TestRetuneUsesStoredProfile(t *testing.T) {
 	}
 	o := &Onboarder{tune: func(_ context.Context, a *Autotuner) (Picks, error) {
 		r := a.Runner.(*ServerRunner)
-		if r.Format.Name != "harmony" || len(r.Think.Triggers) != 2 || r.Think.StartTag != llama.Harmony.StartTag {
+		if r.Format.Name != "harmony" || len(r.Think.Triggers) != len(llama.Harmony.Triggers) || r.Think.StartTag != llama.Harmony.StartTag {
 			t.Errorf("runner %s %+v", r.Format.Name, r.Think)
 		}
 		if a.Base.Ctx != 16384 || !a.Base.SwaFull || a.Fit.Passing[0].UBatch != 512 || !a.Fit.Passing[0].Setting.FlashAttn {

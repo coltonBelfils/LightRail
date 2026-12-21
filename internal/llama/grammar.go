@@ -43,23 +43,37 @@ var ThinkHeader = TriggerHeader("</think>")
 
 // HarmonyHeader is for gpt-oss. The answer header is either the forced
 // sequence's <|channel|>final<|message|> or the model's own <|constrain|>,
-// optionally followed by a content type ("json<|message|>"); a longer
-// header is forced into this short form.
-var HarmonyHeader = TriggerHeader("<|channel|>final<|message|>", constrainTag)
+// optionally followed by a content type ("json<|message|>"), or a tool-call
+// header, "<|channel|>commentary to=repo_browser.edit code<|message|>"; a
+// longer header is forced into one of these forms.
+var HarmonyHeader = TriggerHeader("<|channel|>final<|message|>", constrainTag, recipientTag)
 
-const constrainTag = "<|constrain|>"
+const (
+	constrainTag = "<|constrain|>"
+	// recipientTag starts a commentary message addressed to a tool. It stops
+	// before "=", which the tokenizer may merge with the recipient's name.
+	// Commentary without a recipient is a note before the answer, so it is
+	// not a trigger (LTRL-272).
+	recipientTag = "<|channel|>commentary to"
+)
 
 // TriggerHeader is a header that accepts any of the given trigger texts.
-// Harmony's <|constrain|> may be followed by a content type.
+// Harmony's <|constrain|> may be followed by a content type, and its
+// commentary recipient by the rest of that header.
 func TriggerHeader(triggers ...string) Header {
 	var h Header
 	for _, t := range triggers {
-		if t == constrainTag {
+		switch t {
+		case constrainTag:
 			h.alternatives = append(h.alternatives, gbnfLiteral(t)+" ctype?")
-			h.rules = []string{`ctype ::= [a-zA-Z]{1,8} ` + gbnfLiteral("<|message|>")}
-			continue
+			h.rules = append(h.rules, `ctype ::= [a-zA-Z]{1,8} `+gbnfLiteral("<|message|>"))
+		case recipientTag:
+			h.alternatives = append(h.alternatives, gbnfLiteral(t)+" recipient")
+			h.rules = append(h.rules, `recipient ::= "=" [a-zA-Z0-9_.-]{1,64} (" "? `+gbnfLiteral(constrainTag)+
+				`)? (" "? [a-zA-Z]{1,8})? `+gbnfLiteral("<|message|>"))
+		default:
+			h.alternatives = append(h.alternatives, gbnfLiteral(t))
 		}
-		h.alternatives = append(h.alternatives, gbnfLiteral(t))
 	}
 	return h
 }

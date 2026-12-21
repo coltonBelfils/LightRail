@@ -24,7 +24,7 @@ func TestLlamaServerAcceptsEveryGrammar(t *testing.T) {
 			"preserved_tokens": []string{"<think>", "</think>"},
 		}},
 		{hostModels[1].file, "harmony", map[string]any{
-			"grammar_triggers": []map[string]any{{"type": 1, "value": "<|channel|>final<|message|>"}, {"type": 1, "value": "<|constrain|>"}},
+			"grammar_triggers": []map[string]any{{"type": 1, "value": "<|channel|>final<|message|>"}, {"type": 1, "value": "<|constrain|>"}, {"type": 1, "value": "<|channel|>commentary to"}},
 			"preserved_tokens": []string{"<|start|>", "<|end|>", "<|channel|>", "<|message|>", "<|constrain|>"},
 		}},
 	} {

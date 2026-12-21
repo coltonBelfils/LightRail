@@ -1,5 +1,6 @@
-root ::= ("<|channel|>final<|message|>" | "<|constrain|>" ctype?) ws review
+root ::= ("<|channel|>final<|message|>" | "<|constrain|>" ctype? | "<|channel|>commentary to" recipient) ws review
 ctype ::= [a-zA-Z]{1,8} "<|message|>"
+recipient ::= "=" [a-zA-Z0-9_.-]{1,64} (" "? "<|constrain|>")? (" "? [a-zA-Z]{1,8})? "<|message|>"
 review ::= "[" ws review-1 ws "," ws review-2 ws "," ws review-3 ws "]"
 review-1 ::= "{" ws "\"id\"" ws ":" ws "1" ws "," ws "\"status\"" ws ":" ws status ws "," ws "\"evidence\"" ws ":" ws evidence ws "}"
 review-2 ::= "{" ws "\"id\"" ws ":" ws "2" ws "," ws "\"status\"" ws ":" ws status ws "," ws "\"evidence\"" ws ":" ws evidence ws "}"

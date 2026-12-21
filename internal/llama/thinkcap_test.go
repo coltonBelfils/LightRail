@@ -107,11 +107,11 @@ func TestTurnRequests(t *testing.T) {
 	prompt := []int{1, 2, 3}
 	harmonyFields := func(think int) map[string]any {
 		return map[string]any{
-			"grammar_triggers":           []any{map[string]any{"type": 1.0, "value": "<|channel|>final<|message|>"}, map[string]any{"type": 1.0, "value": "<|constrain|>"}},
+			"grammar_triggers":           []any{map[string]any{"type": 1.0, "value": "<|channel|>final<|message|>"}, map[string]any{"type": 1.0, "value": "<|constrain|>"}, map[string]any{"type": 1.0, "value": "<|channel|>commentary to"}},
 			"preserved_tokens":           []any{"<|start|>", "<|end|>", "<|channel|>", "<|message|>", "<|constrain|>"},
 			"reasoning_budget_tokens":    float64(think),
 			"reasoning_budget_start_tag": "<|channel|>analysis<|message|>",
-			"reasoning_budget_end_tags":  []any{"<|end|><|start|>assistant<|channel|>final<|message|>", "<|constrain|>"},
+			"reasoning_budget_end_tags":  []any{"<|end|><|start|>assistant<|channel|>final<|message|>", "<|constrain|>", "<|channel|>commentary to"},
 			"reasoning_budget_message":   BudgetMessage,
 			"grammar_lazy":               true,
 			"temperature":                0.2,
@@ -394,12 +394,16 @@ var zeroThinkReply = raw(
 // token 16 and the turn retried once as zero-think, keeping nothing of the
 // first request.
 func TestGuardAbortsUnarmedCaptures(t *testing.T) {
+	// The profile the gpt-oss capture ran with. Its "commentary to=" header
+	// is a trigger since LTRL-272.
+	captured := Harmony
+	captured.EndTags, captured.Triggers = Harmony.EndTags[:2], Harmony.Triggers[:2]
 	for _, c := range []struct {
 		fixture string
 		profile ThinkProfile
 	}{
 		{"glm-unarmed-guarded", ThinkTag}, // GLM as a <think> model that never wrote <think>
-		{"gpt-oss-skip-analysis-unarmed", Harmony},
+		{"gpt-oss-skip-analysis-unarmed", captured},
 	} {
 		t.Run(c.fixture, func(t *testing.T) {
 			fx := loadFixture(t, c.fixture)
@@ -465,6 +469,33 @@ func TestGuardPassesArmedCapture(t *testing.T) {
 	a, err := tr.Action()
 	if err != nil || !strings.HasPrefix(string(a), "{") {
 		t.Errorf("action %s, %v (text %q)", a, err, tr.Last().Text)
+	}
+}
+
+// The header that failed gpt-oss's tuning cells (LTRL-272) is an answer
+// header; a commentary note before the answer is not.
+func TestActionAfterRecipientHeader(t *testing.T) {
+	const action = `{"tool": "rollback_attempt", "args": {}}`
+	const think = "<|channel|>analysis<|message|>Need create pad_test.go.<|end|><|start|>assistant"
+	for _, c := range []struct {
+		text string
+		ok   bool
+	}{
+		{think + "<|channel|>commentary to=repo_browser.edit code<|message|>" + action, true},
+		{think + "<|channel|>commentary to=assistant <|constrain|>json<|message|>" + action, true},
+		{think + "<|channel|>commentary<|message|>A note.<|end|><|start|>assistant<|channel|>final<|message|>" + action, true},
+		{think + "<|channel|>commentary<|message|>" + action, false},
+		{think + "<|channel|>commentary to=repo_browser.edit code<|message|>" + action + " and more", false},
+	} {
+		fs := newFakeServer(t, append(chunkStream(c.text), stopChunk("eos", 1)))
+		tr, err := Harmony.RunTurn(context.Background(), NewClient(fs.URL, nil), []int{1}, TurnSpec{Phase: PhaseAct, Think: 250, Action: 2048}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := tr.Action()
+		if (err == nil) != c.ok || (c.ok && string(a) != action) {
+			t.Errorf("%q: action %s, %v", c.text, a, err)
+		}
 	}
 }
 

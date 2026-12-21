@@ -304,6 +304,11 @@ func TestLazyRoots(t *testing.T) {
 		{harmony, "<|constrain|>json<|message|>" + action, true}, // the model's own header
 		{harmony, "<|constrain|>" + action, true},                // "<|constrain|>{" seen in Question 3b
 		{harmony, "<|constrain|>javascript<|message|>" + action, false},
+		{harmony, "<|channel|>commentary to=repo_browser.edit code<|message|>" + action, true}, // seen in LTRL-97
+		{harmony, "<|channel|>commentary to=assistant <|constrain|>json<|message|>" + action, true},
+		{harmony, "<|channel|>commentary to=assistant<|message|>" + action, true},
+		{harmony, "<|channel|>commentary to=repo_browser.edit code<|message|>I will edit it.", false},
+		{harmony, "<|channel|>commentary<|message|>" + action, false}, // a note, never a trigger
 		{harmony, action, false},
 		{plain, " " + action, true},
 		{plain, "</think>" + action, false},

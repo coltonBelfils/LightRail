@@ -1,5 +1,6 @@
-root ::= ("<|channel|>final<|message|>" | "<|constrain|>" ctype?) ws action
+root ::= ("<|channel|>final<|message|>" | "<|constrain|>" ctype? | "<|channel|>commentary to" recipient) ws action
 ctype ::= [a-zA-Z]{1,8} "<|message|>"
+recipient ::= "=" [a-zA-Z0-9_.-]{1,64} (" "? "<|constrain|>")? (" "? [a-zA-Z]{1,8})? "<|message|>"
 action ::= "{" ws "\"tool\"" ws ":" ws (tool-code-read | tool-code-search | tool-edit | tool-bank-apply | tool-rollback-attempt | tool-ready-to-verify) (ws "," ws note)? ws "}"
 tool-code-read ::= "\"code_read\"" ws "," ws "\"args\"" ws ":" ws ("{" ws "\"path\"" ws ":" ws string ws "," ws "\"outline\"" ws ":" ws "true" ws "}" | "{" ws "\"path\"" ws ":" ws string ws "," ws "\"symbol\"" ws ":" ws string ws "}" | "{" ws "\"path\"" ws ":" ws string ws "," ws "\"lines\"" ws ":" ws line-range ws "}")
 tool-code-search ::= "\"code_search\"" ws "," ws "\"args\"" ws ":" ws "{" ws "\"query\"" ws ":" ws string ws "," ws "\"kind\"" ws ":" ws ("\"text\"" | "\"refs\"" | "\"files\"") (ws "," ws "\"path_glob\"" ws ":" ws string)? ws "}"

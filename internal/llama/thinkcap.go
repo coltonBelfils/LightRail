@@ -150,13 +150,14 @@ var (
 		ClientBudget: true,
 	}
 	// Harmony is for gpt-oss, the escalation secondary (gpt-oss-constrain in
-	// Layer 0 Question 3b).
+	// Layer 0 Question 3b, plus the tool-call header, LTRL-272).
 	Harmony = ThinkProfile{
 		StartTag: "<|channel|>analysis<|message|>",
-		EndTags:  []string{"<|end|><|start|>assistant<|channel|>final<|message|>", "<|constrain|>"},
+		EndTags:  []string{"<|end|><|start|>assistant<|channel|>final<|message|>", constrainTag, recipientTag},
 		Triggers: []Trigger{
 			{Type: TriggerWord, Value: "<|channel|>final<|message|>"},
-			{Type: TriggerWord, Value: "<|constrain|>"},
+			{Type: TriggerWord, Value: constrainTag},
+			{Type: TriggerWord, Value: recipientTag},
 		},
 		Preserved: []string{"<|start|>", "<|end|>", "<|channel|>", "<|message|>", "<|constrain|>"},
 	}
@@ -333,8 +334,11 @@ func (r TurnResult) Action() ([]byte, error) {
 				continue
 			}
 			rest := text[i+len(trig):]
-			if trig == constrainTag {
+			switch trig {
+			case constrainTag:
 				rest = ctypeRE.ReplaceAllString(rest, "")
+			case recipientTag:
+				rest = recipientRE.ReplaceAllString(rest, "")
 			}
 			if t := strings.TrimSpace(rest); json.Valid([]byte(t)) {
 				return []byte(t), nil
@@ -346,6 +350,10 @@ func (r TurnResult) Action() ([]byte, error) {
 
 // ctypeRE is Harmony's optional content type after <|constrain|>.
 var ctypeRE = regexp.MustCompile(`^[a-zA-Z]{1,8}<\|message\|>`)
+
+// recipientRE is the rest of a tool-call header after recipientTag, as the
+// grammar's recipient rule.
+var recipientRE = regexp.MustCompile(`^=[a-zA-Z0-9_.-]{1,64}(?: ?<\|constrain\|>)?(?: ?[a-zA-Z]{1,8})?<\|message\|>`)
 
 // request builds one grammar request: lazy, with the budget fields, for a
 // thinking turn in one request; from token 0 otherwise.

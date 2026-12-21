@@ -1,5 +1,6 @@
-root ::= ("<|channel|>final<|message|>" | "<|constrain|>" ctype?) ws action
+root ::= ("<|channel|>final<|message|>" | "<|constrain|>" ctype? | "<|channel|>commentary to" recipient) ws action
 ctype ::= [a-zA-Z]{1,8} "<|message|>"
+recipient ::= "=" [a-zA-Z0-9_.-]{1,64} (" "? "<|constrain|>")? (" "? [a-zA-Z]{1,8})? "<|message|>"
 action ::= "{" ws "\"tool\"" ws ":" ws (tool-commit-plan) (ws "," ws note)? ws "}"
 tool-commit-plan ::= "\"commit_plan\"" ws "," ws "\"args\"" ws ":" ws "{" ws "\"hypothesis\"" ws ":" ws string ws "," ws "\"target_files\"" ws ":" ws strings1 ws "," ws "\"planned_edits\"" ws ":" ws strings1 ws "}"
 note ::= "\"note\"" ws ":" ws "{" ws "\"slot\"" ws ":" ws ("\"plan\"" | "\"interfaces\"" | "\"invariants\"") ws "," ws "\"text\"" ws ":" ws string ws "}"
