@@ -4,6 +4,8 @@ package deploy
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -28,6 +30,20 @@ func TestUnitsAreTheSpec(t *testing.T) {
 			if strings.Contains(string(unit), cap) {
 				t.Errorf("%s sets %s", name, cap)
 			}
+		}
+	}
+}
+
+// The host scripts run as root on lenovo-llm, where a syntax error would only
+// show halfway through; sh -n parses them here first.
+func TestScriptsParse(t *testing.T) {
+	scripts, err := filepath.Glob("*.sh")
+	if err != nil || len(scripts) == 0 {
+		t.Fatalf("no scripts: %v", err)
+	}
+	for _, s := range scripts {
+		if out, err := exec.Command("sh", "-n", s).CombinedOutput(); err != nil {
+			t.Errorf("%s: %v\n%s", s, err, out)
 		}
 	}
 }
