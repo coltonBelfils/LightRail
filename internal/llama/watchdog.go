@@ -53,6 +53,17 @@ func (p MemProbe) Read(now time.Time) (MemSample, error) {
 	return s, nil
 }
 
+// ReadMemAvailable returns MemAvailable from proc's meminfo, in MiB.
+func ReadMemAvailable(proc string) (float64, error) {
+	return memAvailableMiB(filepath.Join(proc, "meminfo"))
+}
+
+// ReadMemoryPressure returns the "some" and "full" avg10 values from proc's
+// pressure/memory.
+func ReadMemoryPressure(proc string) (some, full float64, err error) {
+	return memoryPressure(filepath.Join(proc, "pressure", "memory"))
+}
+
 func memAvailableMiB(path string) (float64, error) {
 	f, err := os.Open(path)
 	if err != nil {

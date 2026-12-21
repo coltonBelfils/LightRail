@@ -1,0 +1,11 @@
+root ::= ("<|channel|>final<|message|>" | "<|constrain|>" ctype?) ws review
+ctype ::= [a-zA-Z]{1,8} "<|message|>"
+review ::= "[" ws review-1 ws "," ws review-2 ws "," ws review-3 ws "]"
+review-1 ::= "{" ws "\"id\"" ws ":" ws "1" ws "," ws "\"status\"" ws ":" ws status ws "," ws "\"evidence\"" ws ":" ws evidence ws "}"
+review-2 ::= "{" ws "\"id\"" ws ":" ws "2" ws "," ws "\"status\"" ws ":" ws status ws "," ws "\"evidence\"" ws ":" ws evidence ws "}"
+review-3 ::= "{" ws "\"id\"" ws ":" ws "3" ws "," ws "\"status\"" ws ":" ws status ws "," ws "\"evidence\"" ws ":" ws evidence ws "}"
+status ::= ("\"met\"" | "\"unmet\"" | "\"unverified\"")
+evidence ::= "\"" char{0,120} "\""
+string ::= "\"" char* "\""
+char ::= [^"\\\x7F\x00-\x1F] | "\\" (["\\/bnfrt] | "u" [0-9a-fA-F]{4})
+ws ::= [ \t\n]{0,2}
