@@ -92,12 +92,20 @@ func (s *Store) UpdateTuning(ctx context.Context, id string, t Tuning, at time.T
 	})
 }
 
+// The two tunings onboarding stores for each model (§4.3 item 2, user
+// decision LTRL-265), as model_profiles.tuning.
+const (
+	TuningSpeed    = "speed"    // the fastest valid cell, as <id>-speed
+	TuningAccuracy = "accuracy" // the fastest at the largest valid context, as <id>-accuracy
+)
+
 // Profile is a whole model_profiles row as onboarding writes it (§4.3):
 // the fit probe's context and cache setting, the throughput search's
 // Tuning and the capability checks' fields. The roles and eval_pass_rate
 // are set elsewhere.
 type Profile struct {
 	ID, GGUFPath, LlamaCommit   string
+	TuningKind                  string  // TuningSpeed or TuningAccuracy
 	TotalParamsB, ActiveParamsB float64 // 0 is stored as NULL
 	CtxSize                     int
 	SwaFull, EvalOnly           bool
@@ -114,14 +122,20 @@ type Profile struct {
 	TunedAt                                                                   time.Time
 }
 
-// PutProfile inserts an onboarded profile, or replaces every measured
-// column of an existing one, as onboarding again after a pin move does.
-// A replaced profile keeps its roles; its eval_pass_rate is cleared, since
-// it was measured with other settings.
-func (s *Store) PutProfile(ctx context.Context, p Profile) error {
-	if p.ID == "" || p.GGUFPath == "" || p.LlamaCommit == "" || p.CtxSize <= 0 || p.Tuning.ThreadsGen <= 0 ||
-		p.Tuning.ThreadsBatch <= 0 || p.Tuning.SpecType == "" || p.TunedAt.IsZero() {
-		return fmt.Errorf("profile %q: missing required fields", p.ID)
+// PutProfiles inserts onboarded profiles, or replaces every measured
+// column of existing ones, as onboarding again after a pin move does, all
+// in one transaction: onboarding writes a model's speed and accuracy
+// profiles together. A replaced profile keeps its roles; its
+// eval_pass_rate is cleared, since it was measured with other settings.
+func (s *Store) PutProfiles(ctx context.Context, ps ...Profile) error {
+	for _, p := range ps {
+		if p.ID == "" || p.GGUFPath == "" || p.LlamaCommit == "" || p.CtxSize <= 0 || p.Tuning.ThreadsGen <= 0 ||
+			p.Tuning.ThreadsBatch <= 0 || p.Tuning.SpecType == "" || p.TunedAt.IsZero() {
+			return fmt.Errorf("profile %q: missing required fields", p.ID)
+		}
+		if p.TuningKind != TuningSpeed && p.TuningKind != TuningAccuracy {
+			return fmt.Errorf("profile %q: tuning %q: want %q or %q", p.ID, p.TuningKind, TuningSpeed, TuningAccuracy)
+		}
 	}
 	nullInt := func(n int) any {
 		if n == 0 {
@@ -141,15 +155,17 @@ func (s *Store) PutProfile(ctx context.Context, p Profile) error {
 		}
 		return s
 	}
-	t := p.Tuning
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO model_profiles(id, gguf_path, llama_commit, total_params_b,
+		for _, p := range ps {
+			t := p.Tuning
+			_, err := tx.ExecContext(ctx, `INSERT INTO model_profiles(id, tuning, gguf_path, llama_commit, total_params_b,
 			active_params_b, ctx_size, kv_type_k, kv_type_v, flash_attn, ubatch, swa_full, eval_only, sandbox_mem_mib,
 			threads_gen, threads_batch, speculative_mode, spec_ngram_mod_n_min, spec_ngram_mod_n_max, draft_gguf_path,
 			think_start_tag, think_end_tags_json, grammar_triggers_json, preserved_tokens_json, client_budget,
 			phase_caps_json, peak_rss_mib, avg_gen_tps, avg_prompt_tps, rates_json, tuned_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(id) DO UPDATE SET gguf_path = excluded.gguf_path, llama_commit = excluded.llama_commit,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET tuning = excluded.tuning, gguf_path = excluded.gguf_path,
+			llama_commit = excluded.llama_commit,
 			total_params_b = excluded.total_params_b, active_params_b = excluded.active_params_b,
 			ctx_size = excluded.ctx_size, kv_type_k = excluded.kv_type_k, kv_type_v = excluded.kv_type_v,
 			flash_attn = excluded.flash_attn, ubatch = excluded.ubatch, swa_full = excluded.swa_full,
@@ -163,13 +179,17 @@ func (s *Store) PutProfile(ctx context.Context, p Profile) error {
 			peak_rss_mib = excluded.peak_rss_mib, avg_gen_tps = excluded.avg_gen_tps,
 			avg_prompt_tps = excluded.avg_prompt_tps, rates_json = excluded.rates_json, tuned_at = excluded.tuned_at,
 			eval_pass_rate = NULL`,
-			p.ID, p.GGUFPath, p.LlamaCommit, nullFloat(p.TotalParamsB), nullFloat(p.ActiveParamsB), p.CtxSize,
-			t.KVTypeK, t.KVTypeV, boolInt(t.FlashAttn), t.UBatch, boolInt(p.SwaFull), boolInt(p.EvalOnly), p.SandboxMemMiB,
-			t.ThreadsGen, t.ThreadsBatch, t.SpecType, nullInt(t.SpecNgramModNMin), nullInt(t.SpecNgramModNMax),
-			nullStr(p.DraftPath), p.ThinkStartTag, p.ThinkEndTagsJSON, p.GrammarTriggersJSON, p.PreservedTokensJSON,
-			boolInt(p.ClientBudget), nullStr(p.PhaseCapsJSON), nullInt(p.PeakRSSMiB), nullFloat(t.AvgGenTPS),
-			nullFloat(t.AvgPromptTPS), nullStr(p.RatesJSON), p.TunedAt.UTC().Format(time.RFC3339))
-		return err
+				p.ID, p.TuningKind, p.GGUFPath, p.LlamaCommit, nullFloat(p.TotalParamsB), nullFloat(p.ActiveParamsB), p.CtxSize,
+				t.KVTypeK, t.KVTypeV, boolInt(t.FlashAttn), t.UBatch, boolInt(p.SwaFull), boolInt(p.EvalOnly), p.SandboxMemMiB,
+				t.ThreadsGen, t.ThreadsBatch, t.SpecType, nullInt(t.SpecNgramModNMin), nullInt(t.SpecNgramModNMax),
+				nullStr(p.DraftPath), p.ThinkStartTag, p.ThinkEndTagsJSON, p.GrammarTriggersJSON, p.PreservedTokensJSON,
+				boolInt(p.ClientBudget), nullStr(p.PhaseCapsJSON), nullInt(p.PeakRSSMiB), nullFloat(t.AvgGenTPS),
+				nullFloat(t.AvgPromptTPS), nullStr(p.RatesJSON), p.TunedAt.UTC().Format(time.RFC3339))
+			if err != nil {
+				return fmt.Errorf("profile %q: %w", p.ID, err)
+			}
+		}
+		return nil
 	})
 }
 
@@ -184,12 +204,12 @@ func (s *Store) GetProfile(ctx context.Context, id string) (Profile, error) {
 	var fa, swa, eval, cb int
 	var at string
 	t := &p.Tuning
-	err := s.Read().QueryRowContext(ctx, `SELECT id, gguf_path, llama_commit, total_params_b, active_params_b, ctx_size,
+	err := s.Read().QueryRowContext(ctx, `SELECT id, tuning, gguf_path, llama_commit, total_params_b, active_params_b, ctx_size,
 		kv_type_k, kv_type_v, flash_attn, ubatch, swa_full, eval_only, sandbox_mem_mib, threads_gen, threads_batch,
 		speculative_mode, spec_ngram_mod_n_min, spec_ngram_mod_n_max, draft_gguf_path, think_start_tag,
 		think_end_tags_json, grammar_triggers_json, preserved_tokens_json, client_budget, phase_caps_json,
 		peak_rss_mib, avg_gen_tps, avg_prompt_tps, rates_json, tuned_at FROM model_profiles WHERE id = ?`, id).Scan(
-		&p.ID, &p.GGUFPath, &p.LlamaCommit, &total, &active, &p.CtxSize, &t.KVTypeK, &t.KVTypeV, &fa, &t.UBatch, &swa,
+		&p.ID, &p.TuningKind, &p.GGUFPath, &p.LlamaCommit, &total, &active, &p.CtxSize, &t.KVTypeK, &t.KVTypeV, &fa, &t.UBatch, &swa,
 		&eval, &p.SandboxMemMiB, &t.ThreadsGen, &t.ThreadsBatch, &t.SpecType, &nmin, &nmax, &draft, &start, &ends,
 		&triggers, &preserved, &cb, &caps, &peak, &gen, &prompt, &rates, &at)
 	if errors.Is(err, sql.ErrNoRows) {

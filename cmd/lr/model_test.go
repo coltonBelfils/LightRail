@@ -41,10 +41,10 @@ func (f *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.URL.Path == "/v1/admin/models":
-		reply(200, api.AdminModels{Loaded: "qwen3-coder", Models: []api.AdminModel{
-			{ID: "qwen3-coder", CtxSize: 16384, Role: api.RolePrimary},
-			{ID: "gpt-oss-20b", CtxSize: 16384, Role: api.RoleSecondary},
-			{ID: "ling-coder-lite", CtxSize: 4096, EvalOnly: true},
+		reply(200, api.AdminModels{Loaded: "qwen3-coder-speed", Models: []api.AdminModel{
+			{ID: "qwen3-coder-speed", Tuning: "speed", CtxSize: 16384, Role: api.RolePrimary},
+			{ID: "gpt-oss-20b-accuracy", Tuning: "accuracy", CtxSize: 16384, Role: api.RoleSecondary},
+			{ID: "ling-coder-lite-speed", Tuning: "speed", CtxSize: 4096, EvalOnly: true},
 		}})
 	case r.URL.Path == "/v1/admin/models/job":
 		f.mu.Lock()
@@ -93,7 +93,8 @@ func TestModelList(t *testing.T) {
 	if code != 0 {
 		t.Fatal(code)
 	}
-	for _, want := range []string{"qwen3-coder      16384  primary    loaded", "gpt-oss-20b      16384  secondary", "ling-coder-lite  4096              eval only"} {
+	for _, want := range []string{"ID                     TUNING    CTX    ROLE       NOTES", "qwen3-coder-speed      speed     16384  primary    loaded",
+		"gpt-oss-20b-accuracy   accuracy  16384  secondary", "ling-coder-lite-speed  speed     4096              eval only"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}

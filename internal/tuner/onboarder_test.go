@@ -147,7 +147,10 @@ func TestOnboardChecksEachSetting(t *testing.T) {
 	// Refused at every setting: the model is refused, with no search.
 	started = nil
 	refuse = map[int]bool{1: true, 2: true, 3: true}
-	o.tune = func(context.Context, *Autotuner) (Picks, error) { t.Error("searched a refused model"); return Picks{}, nil }
+	o.tune = func(context.Context, *Autotuner) (Picks, error) {
+		t.Error("searched a refused model")
+		return Picks{}, nil
+	}
 	if _, err := o.Onboard(context.Background(), OnboardRequest{Path: onboardFile(t, "qwen3moe", "<|im_start|>"), MinCtx: 16384}); !errors.Is(err, ErrRefused) {
 		t.Errorf("err %v", err)
 	}

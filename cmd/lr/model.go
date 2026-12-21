@@ -25,6 +25,8 @@ const modelUsage = `usage:
   lr model tune <id> [--wait]
   lr model activate <id> [--secondary]
 
+onboard stores two profiles, ID-speed and ID-accuracy (ID defaults to the
+file name without .gguf); activate and tune take a profile's id.
 These talk to lightraild on loopback only, so run them on lenovo-llm.`
 
 // client talks to lightraild's admin routes (§11.5).
@@ -196,7 +198,7 @@ func (c *client) list() error {
 		return err
 	}
 	tw := tabwriter.NewWriter(c.stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tCTX\tROLE\tNOTES")
+	fmt.Fprintln(tw, "ID\tTUNING\tCTX\tROLE\tNOTES")
 	for _, p := range m.Models {
 		var notes []string
 		if p.EvalOnly {
@@ -205,7 +207,7 @@ func (c *client) list() error {
 		if p.ID == m.Loaded {
 			notes = append(notes, "loaded")
 		}
-		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\n", p.ID, p.CtxSize, p.Role, strings.Join(notes, ", "))
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", p.ID, p.Tuning, p.CtxSize, p.Role, strings.Join(notes, ", "))
 	}
 	tw.Flush()
 	if len(m.Models) == 0 {

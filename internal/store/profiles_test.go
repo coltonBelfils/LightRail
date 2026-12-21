@@ -93,7 +93,7 @@ func TestPutProfile(t *testing.T) {
 	ctx := t.Context()
 	str := func(s string) *string { return &s }
 	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-	p := Profile{ID: "gpt-oss-20b", GGUFPath: "/m/gpt-oss.gguf", LlamaCommit: "e14727229", TotalParamsB: 20.9,
+	p := Profile{ID: "gpt-oss-20b", TuningKind: TuningAccuracy, GGUFPath: "/m/gpt-oss.gguf", LlamaCommit: "e14727229", TotalParamsB: 20.9,
 		ActiveParamsB: 3.6, CtxSize: 16384, SandboxMemMiB: 768,
 		Tuning: Tuning{ThreadsGen: 8, ThreadsBatch: 8, KVTypeK: "q8_0", KVTypeV: "q8_0", FlashAttn: true, UBatch: 512,
 			SpecType: "ngram-mod", SpecNgramModNMin: 8, SpecNgramModNMax: 16, AvgGenTPS: 5.7, AvgPromptTPS: 17.9},
@@ -102,7 +102,7 @@ func TestPutProfile(t *testing.T) {
 		GrammarTriggersJSON: str(`[{"type":1,"value":"<|channel|>final<|message|>"},{"type":1,"value":"<|constrain|>"}]`),
 		PreservedTokensJSON: str(`["<|start|>","<|end|>","<|channel|>","<|message|>","<|constrain|>"]`),
 		PhaseCapsJSON:       `{"max_act_turns":10}`, PeakRSSMiB: 13609, TunedAt: at}
-	if err := s.PutProfile(ctx, p); err != nil {
+	if err := s.PutProfiles(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Write(ctx, func(tx *sql.Tx) error {
@@ -139,7 +139,7 @@ func TestPutProfile(t *testing.T) {
 	// clears the old eval rate; nil think fields are NULL.
 	p.CtxSize, p.ThinkStartTag, p.GrammarTriggersJSON, p.ClientBudget = 12288, nil, nil, true
 	p.Tuning.SpecType, p.Tuning.SpecNgramModNMin, p.Tuning.SpecNgramModNMax = "none", 0, 0
-	if err := s.PutProfile(ctx, p); err != nil {
+	if err := s.PutProfiles(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	r = get()
@@ -151,7 +151,7 @@ func TestPutProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != p.ID || got.CtxSize != 12288 || got.ThinkStartTag != nil || !got.ClientBudget || got.Tuning.SpecType != "none" ||
+	if got.ID != p.ID || got.TuningKind != TuningAccuracy || got.CtxSize != 12288 || got.ThinkStartTag != nil || !got.ClientBudget || got.Tuning.SpecType != "none" ||
 		got.Tuning.UBatch != 512 || !got.Tuning.FlashAttn || *got.ThinkEndTagsJSON != *p.ThinkEndTagsJSON || got.PeakRSSMiB != 13609 ||
 		got.TotalParamsB != 20.9 || !got.TunedAt.Equal(at) || got.PhaseCapsJSON != p.PhaseCapsJSON {
 		t.Errorf("GetProfile %+v", got)
@@ -160,7 +160,63 @@ func TestPutProfile(t *testing.T) {
 		t.Errorf("unknown profile: %v", err)
 	}
 
-	if err := s.PutProfile(ctx, Profile{ID: "x"}); err == nil {
+	if err := s.PutProfiles(ctx, Profile{ID: "x"}); err == nil {
 		t.Error("an incomplete profile was stored")
+	}
+}
+
+// Onboarding writes a model's two tunings together (§4.3 item 2, LTRL-265):
+// both rows or neither, each with its own tuning.
+func TestPutProfilesBothTunings(t *testing.T) {
+	s := open(t, t.TempDir()+"/state.db")
+	ctx := t.Context()
+	at := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	mk := func(id, kind string, ctxSize int, fa bool) Profile {
+		return Profile{ID: id, TuningKind: kind, GGUFPath: "/m/qwen.gguf", LlamaCommit: "e14727229", CtxSize: ctxSize,
+			SandboxMemMiB: 768, Tuning: Tuning{ThreadsGen: 8, ThreadsBatch: 8, KVTypeK: "q8_0", KVTypeV: "f16",
+				FlashAttn: fa, UBatch: 256, SpecType: "none"}, TunedAt: at}
+	}
+	speed := mk("qwen-speed", TuningSpeed, 16384, false)
+	accuracy := mk("qwen-accuracy", TuningAccuracy, 24576, true)
+	if err := s.PutProfiles(ctx, speed, accuracy); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := s.Roles(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]ProfileRole{}
+	for _, r := range rs {
+		got[r.ID] = r
+	}
+	if len(got) != 2 || got["qwen-speed"].Tuning != TuningSpeed || got["qwen-speed"].CtxSize != 16384 ||
+		got["qwen-accuracy"].Tuning != TuningAccuracy || got["qwen-accuracy"].CtxSize != 24576 {
+		t.Fatalf("roles %+v", rs)
+	}
+
+	// A bad second profile stores neither.
+	if err := s.PutProfiles(ctx, mk("glm-speed", TuningSpeed, 16384, false), mk("glm-accuracy", "", 16384, false)); err == nil {
+		t.Error("a profile without a tuning was stored")
+	}
+	if _, err := s.GetProfile(ctx, "glm-speed"); !errors.Is(err, ErrNoProfile) {
+		t.Errorf("glm-speed after a refused pair: %v", err)
+	}
+	// The column's CHECK holds without the Go check too.
+	if err := s.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE model_profiles SET tuning = 'fast' WHERE id = 'qwen-speed'`)
+		return err
+	}); err == nil {
+		t.Error("tuning 'fast' was stored")
+	}
+	// A row written without one is a speed tuning.
+	if err := s.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO model_profiles(id, gguf_path, llama_commit, ctx_size, threads_gen, threads_batch,
+			speculative_mode, tuned_at) VALUES ('old', '/m.gguf', 'e14727229', 16384, 8, 8, 'none', '2026-12-21T09:00:00Z')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.GetProfile(ctx, "old"); err != nil || p.TuningKind != TuningSpeed {
+		t.Errorf("default tuning: %+v %v", p.TuningKind, err)
 	}
 }

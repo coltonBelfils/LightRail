@@ -1,5 +1,6 @@
 CREATE TABLE model_profiles (
     id                  TEXT PRIMARY KEY,
+    tuning              TEXT NOT NULL DEFAULT 'speed' CHECK (tuning IN ('speed', 'accuracy')), -- which of the model's two tunings (§4.3 item 2)
     gguf_path           TEXT NOT NULL,
     llama_commit        TEXT NOT NULL, -- build the profile was tuned on
     total_params_b      REAL,

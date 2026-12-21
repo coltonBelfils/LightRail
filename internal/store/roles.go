@@ -17,6 +17,7 @@ var (
 // ProfileRole is one model profile as lr model list shows it.
 type ProfileRole struct {
 	ID        string
+	Tuning    string // TuningSpeed or TuningAccuracy
 	CtxSize   int
 	EvalOnly  bool
 	Primary   bool // is_active
@@ -26,7 +27,7 @@ type ProfileRole struct {
 // Roles returns every model profile with its role, primary first, then
 // the secondary, then the rest by ID.
 func (s *Store) Roles(ctx context.Context) ([]ProfileRole, error) {
-	rows, err := s.Read().QueryContext(ctx, `SELECT id, ctx_size, eval_only, is_active, is_secondary FROM model_profiles
+	rows, err := s.Read().QueryContext(ctx, `SELECT id, tuning, ctx_size, eval_only, is_active, is_secondary FROM model_profiles
 		ORDER BY is_active DESC, is_secondary DESC, id`)
 	if err != nil {
 		return nil, err
@@ -36,7 +37,7 @@ func (s *Store) Roles(ctx context.Context) ([]ProfileRole, error) {
 	for rows.Next() {
 		var p ProfileRole
 		var eval, active, secondary int
-		if err := rows.Scan(&p.ID, &p.CtxSize, &eval, &active, &secondary); err != nil {
+		if err := rows.Scan(&p.ID, &p.Tuning, &p.CtxSize, &eval, &active, &secondary); err != nil {
 			return nil, err
 		}
 		p.EvalOnly, p.Primary, p.Secondary = eval == 1, active == 1, secondary == 1

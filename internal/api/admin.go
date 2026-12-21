@@ -14,6 +14,7 @@ const (
 // AdminModel is one onboarded profile.
 type AdminModel struct {
 	ID       string `json:"id"`
+	Tuning   string `json:"tuning"` // "speed" or "accuracy" (§4.3 item 2)
 	CtxSize  int    `json:"ctx_size"`
 	EvalOnly bool   `json:"eval_only"`
 	Role     string `json:"role,omitempty"` // RolePrimary, RoleSecondary or ""

@@ -34,7 +34,7 @@ type AdminStore interface {
 	SetPrimary(ctx context.Context, id string) error
 	SetSecondary(ctx context.Context, id string) error
 	GetProfile(ctx context.Context, id string) (store.Profile, error)
-	PutProfile(ctx context.Context, p store.Profile) error
+	PutProfiles(ctx context.Context, ps ...store.Profile) error
 	UpdateTuning(ctx context.Context, id string, t store.Tuning, at time.Time) error
 }
 
@@ -71,6 +71,8 @@ type Admin struct {
 const JobLogLines = 200
 
 var profileIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+
+const maxProfileID = 100 // profileIDRE's limit
 
 func (a *Admin) now() time.Time {
 	if a.Now != nil {
@@ -168,7 +170,7 @@ func (a *Admin) list(w http.ResponseWriter, r *http.Request) {
 	out := api.AdminModels{Models: []api.AdminModel{}, Loaded: a.Host.ActiveID(), ReloadPending: a.Host.Pending(),
 		Held: a.Host.Held(), Job: a.currentJob()}
 	for _, p := range roles {
-		m := api.AdminModel{ID: p.ID, CtxSize: p.CtxSize, EvalOnly: p.EvalOnly}
+		m := api.AdminModel{ID: p.ID, Tuning: p.Tuning, CtxSize: p.CtxSize, EvalOnly: p.EvalOnly}
 		switch {
 		case p.Primary:
 			m.Role = api.RolePrimary
@@ -257,8 +259,10 @@ func (a *Admin) onboard(w http.ResponseWriter, r *http.Request) {
 	if req.ID == "" {
 		req.ID = strings.TrimSuffix(filepath.Base(req.GGUFPath), ".gguf")
 	}
-	if !profileIDRE.MatchString(req.ID) {
-		writeRefusal(w, http.StatusBadRequest, fmt.Sprintf("id %q: use letters, digits, '.', '_' and '-', at most 100", req.ID))
+	// The profiles are <id>-speed and <id>-accuracy (§4.3 item 2).
+	if !profileIDRE.MatchString(req.ID + "-" + store.TuningAccuracy) {
+		writeRefusal(w, http.StatusBadRequest, fmt.Sprintf("id %q: use letters, digits, '.', '_' and '-', at most %d",
+			req.ID, maxProfileID-len("-"+store.TuningAccuracy)))
 		return
 	}
 	if req.MinCtx == 0 {
@@ -270,19 +274,26 @@ func (a *Admin) onboard(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		// The speed tuning only, until the accuracy tuning gets its own
-		// profile (LTRL-271).
-		res := out.Speed
-		p := store.Profile{
-			ID: req.ID, GGUFPath: req.GGUFPath, LlamaCommit: a.LlamaCommit, CtxSize: res.Run.Ctx,
-			SwaFull: res.Fields.SwaFull, EvalOnly: out.Fit.EvalOnly, SandboxMemMiB: a.SandboxMemMiB,
-			Tuning:        storeTuning(res.Tuning),
-			ThinkStartTag: res.Fields.ThinkStartTag, ThinkEndTagsJSON: res.Fields.ThinkEndTagsJSON,
-			GrammarTriggersJSON: res.Fields.GrammarTriggersJSON, PreservedTokensJSON: res.Fields.PreservedTokensJSON,
-			ClientBudget: res.Fields.ClientBudget, PhaseCapsJSON: res.Fields.PhaseCapsJSON,
-			PeakRSSMiB: res.PeakRSSMiB, TunedAt: a.now(),
+		// Both tunings, even when they are the same cell, so roles can
+		// name either (user decision, LTRL-265).
+		at := a.now()
+		profile := func(kind string, res tuner.Pick) store.Profile {
+			return store.Profile{
+				ID: req.ID + "-" + kind, TuningKind: kind, GGUFPath: req.GGUFPath, LlamaCommit: a.LlamaCommit,
+				CtxSize: res.Run.Ctx, SwaFull: res.Fields.SwaFull, EvalOnly: out.Fit.EvalOnly,
+				SandboxMemMiB: a.SandboxMemMiB, Tuning: storeTuning(res.Tuning),
+				ThinkStartTag: res.Fields.ThinkStartTag, ThinkEndTagsJSON: res.Fields.ThinkEndTagsJSON,
+				GrammarTriggersJSON: res.Fields.GrammarTriggersJSON, PreservedTokensJSON: res.Fields.PreservedTokensJSON,
+				ClientBudget: res.Fields.ClientBudget, PhaseCapsJSON: res.Fields.PhaseCapsJSON,
+				PeakRSSMiB: res.PeakRSSMiB, TunedAt: at,
+			}
 		}
-		return a.Store.PutProfile(ctx, p)
+		speed, accuracy := profile(store.TuningSpeed, out.Speed), profile(store.TuningAccuracy, out.Accuracy)
+		if err := a.Store.PutProfiles(ctx, speed, accuracy); err != nil {
+			return err
+		}
+		a.logf("stored %s (ctx %d) and %s (ctx %d)", speed.ID, speed.CtxSize, accuracy.ID, accuracy.CtxSize)
+		return nil
 	})
 }
 

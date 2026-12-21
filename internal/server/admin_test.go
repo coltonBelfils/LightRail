@@ -52,13 +52,19 @@ func (f *fakeOnboarding) Onboard(_ context.Context, req tuner.OnboardRequest) (t
 		return tuner.Onboarded{}, f.err
 	}
 	fields, _ := tuner.Capabilities{PhaseCaps: tuner.DefaultPhaseCaps()}.Fields()
-	pick := tuner.Pick{
+	speed := tuner.Pick{
 		Run:        tuner.ProbeRun{Ctx: 16384},
 		Fields:     fields,
 		Tuning:     tuner.Tuning{ThreadsGen: 8, ThreadsBatch: 8, KVTypeK: "q8_0", KVTypeV: "f16", UBatch: 128, SpecType: "none", AvgGenTPS: 5.1},
 		PeakRSSMiB: 13787,
 	}
-	return tuner.Onboarded{Fit: tuner.FitReport{Ctx: 16384}, Speed: pick, Accuracy: pick}, nil
+	accuracy := speed
+	accuracy.Run = tuner.ProbeRun{Ctx: 24576, Setting: tuner.CacheSetting{TypeK: "q8_0", TypeV: "q8_0", FlashAttn: true}}
+	accuracy.Fields.SwaFull = true
+	accuracy.Tuning = tuner.Tuning{ThreadsGen: 8, ThreadsBatch: 8, KVTypeK: "q8_0", KVTypeV: "q8_0", FlashAttn: true, UBatch: 256,
+		SpecType: "ngram-mod", AvgGenTPS: 4.6}
+	accuracy.PeakRSSMiB = 14120
+	return tuner.Onboarded{Fit: tuner.FitReport{Ctx: 24576}, Speed: speed, Accuracy: accuracy}, nil
 }
 
 func (f *fakeOnboarding) Retune(_ context.Context, p tuner.TuneProfile) (tuner.Tuning, error) {
@@ -296,10 +302,11 @@ func TestAdminOnboard(t *testing.T) {
 		t.Fatalf("job before any: %d", rec.Code)
 	}
 	for body, msg := range map[string]string{
-		`{"gguf_path":"m.gguf"}`:                        "absolute path",
-		`{"gguf_path":"/nope/m.gguf"}`:                  "not a readable file",
-		`{"gguf_path":"` + f.gguf + `","id":"../x"}`:    "id",
-		`{"gguf_path":"` + f.gguf + `","unknown":true}`: "unknown field",
+		`{"gguf_path":"m.gguf"}`:                                                "absolute path",
+		`{"gguf_path":"/nope/m.gguf"}`:                                          "not a readable file",
+		`{"gguf_path":"` + f.gguf + `","id":"../x"}`:                            "id",
+		`{"gguf_path":"` + f.gguf + `","id":"` + strings.Repeat("a", 92) + `"}`: "at most 91",
+		`{"gguf_path":"` + f.gguf + `","unknown":true}`:                         "unknown field",
 	} {
 		rec, out := f.local(t, "POST", "/v1/admin/models/onboard", body)
 		if rec.Code != 400 || !strings.Contains(out["error"].(map[string]any)["message"].(string), msg) {
@@ -341,16 +348,38 @@ func TestAdminOnboard(t *testing.T) {
 	if f.onb.whileRun[0] != 0 || f.onb.onboard[0].MinCtx != 16384 || f.onb.onboard[0].Path != f.gguf {
 		t.Errorf("onboarding saw %d running, request %+v", f.onb.whileRun[0], f.onb.onboard[0])
 	}
-	p, err := f.st.GetProfile(context.Background(), "DeepSeek-Coder-V2-Lite")
+	// Both tunings, each with its own context and cache setting (LTRL-265).
+	p, err := f.st.GetProfile(context.Background(), "DeepSeek-Coder-V2-Lite-speed")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.CtxSize != 16384 || p.Tuning.UBatch != 128 || p.PeakRSSMiB != 13787 || p.LlamaCommit != "e14727229" ||
+	if p.TuningKind != store.TuningSpeed || p.CtxSize != 16384 || p.Tuning.FlashAttn || p.Tuning.KVTypeV != "f16" ||
+		p.Tuning.UBatch != 128 || p.SwaFull || p.PeakRSSMiB != 13787 || p.LlamaCommit != "e14727229" ||
 		p.SandboxMemMiB != 768 || p.ThinkStartTag != nil || !strings.Contains(p.PhaseCapsJSON, `"max_act_turns":10`) {
-		t.Errorf("stored profile %+v", p)
+		t.Errorf("stored speed profile %+v", p)
 	}
-	if got := f.roles(t); got["DeepSeek-Coder-V2-Lite"] != "" {
+	p, err = f.st.GetProfile(context.Background(), "DeepSeek-Coder-V2-Lite-accuracy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.TuningKind != store.TuningAccuracy || p.CtxSize != 24576 || !p.Tuning.FlashAttn || p.Tuning.KVTypeV != "q8_0" ||
+		p.Tuning.UBatch != 256 || p.Tuning.SpecType != "ngram-mod" || !p.SwaFull || p.PeakRSSMiB != 14120 ||
+		p.GGUFPath != f.gguf || !strings.Contains(p.PhaseCapsJSON, `"max_act_turns":10`) {
+		t.Errorf("stored accuracy profile %+v", p)
+	}
+	if got := f.roles(t); got["DeepSeek-Coder-V2-Lite-speed"] != "" || got["DeepSeek-Coder-V2-Lite-accuracy"] != "" {
 		t.Errorf("onboarding gave it a role: %v", got)
+	}
+	rec, _ = f.local(t, "GET", "/v1/admin/models", "")
+	list = api.AdminModels{}
+	json.Unmarshal(rec.Body.Bytes(), &list)
+	tunings := map[string]string{}
+	for _, m := range list.Models {
+		tunings[m.ID] = m.Tuning
+	}
+	if tunings["DeepSeek-Coder-V2-Lite-speed"] != "speed" || tunings["DeepSeek-Coder-V2-Lite-accuracy"] != "accuracy" ||
+		tunings["qwen3-coder"] != "speed" {
+		t.Errorf("listed tunings %v", tunings)
 	}
 
 	// A refused model: the job fails with the reason and stores nothing.
@@ -363,7 +392,7 @@ func TestAdminOnboard(t *testing.T) {
 	if j.State != api.JobFailed || !strings.Contains(j.Error, "special-token leak") {
 		t.Fatalf("job %+v", j)
 	}
-	if _, err := f.st.GetProfile(context.Background(), "refused"); !errors.Is(err, store.ErrNoProfile) {
+	if _, err := f.st.GetProfile(context.Background(), "refused-speed"); !errors.Is(err, store.ErrNoProfile) {
 		t.Errorf("refused profile stored: %v", err)
 	}
 	waitFor(t, "primary back after a failure", func() bool { return f.host.running.Load() == 1 })
