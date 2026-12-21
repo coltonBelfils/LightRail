@@ -12,24 +12,31 @@
 # memory and HOLD_FILE_MIB of clean page cache. llama/ cannot swap
 # (MemorySwapMax=0), so the page cache is the part reclaim could take. A
 # filler in system.slice then asks for more memory than is available, so the
-# kernel must reclaim something. This runs three times:
+# kernel must reclaim something.
 #
-#   protected  llama/ memory.low covers the stand-in; the slice has 14000M
-#   leaf-off   llama/ memory.low 0. Reported only: with memory_recursiveprot
-#              the unit's MemoryLow=14000M still reaches llama/ unclaimed,
-#              so this shows whether llama/ depends on its own value
-#   slice-off  control: llama/ memory.low set, lightrail.slice memory.low 0
-#              (§9.3's reason for the slice)
+# memory.low is best effort: the kernel reclaims protected memory when it
+# finds too little elsewhere. So each condition below runs twice, protected
+# (llama/ memory.low covers the stand-in, the slice has 14000M) and as a
+# control with lightrail.slice memory.low 0:
 #
-# It passes when the protected run reclaims almost nothing from llama/ while
-# the control reclaims much of its page cache, so the test can tell the two
-# apart. Exit 0 pass, 1 fail, 2 inconclusive (no real pressure, or the
-# control was not reclaimed either).
-# Takes about 10 minutes and swaps the filler out while it runs.
+#   swappiness  unprotected page cache in system.slice
+#   10          none           the host's own setting (99-lenovo-llm.conf)
+#   10          OTHER_CACHE_MIB
+#   60          none           the kernel default, set for the run only
+#   60          OTHER_CACHE_MIB
+#
+# A condition holds when its protected run reclaims almost nothing from
+# llama/ and has no low events (a low event is a reclaim from a cgroup inside
+# its effective protection), while its control loses much of the page cache.
+# Exit 0 when every condition holds, 1 when one does not, 2 when one is
+# inconclusive (no real pressure, or the control kept its cache too).
+# Takes about 15 minutes, swaps the filler out while it runs, and restores
+# vm.swappiness when it ends.
 set -eu
 
 HOLD_ANON_MIB=${HOLD_ANON_MIB:-8192}
 HOLD_FILE_MIB=${HOLD_FILE_MIB:-2048}
+OTHER_CACHE_MIB=${OTHER_CACHE_MIB:-3072}
 OVERSHOOT_MIB=${OVERSHOOT_MIB:-1536} # the filler asks for MemAvailable + this
 FILLER_HOLD_S=15
 
@@ -50,8 +57,9 @@ if pgrep -x llama-server >/dev/null; then
 	exit 1
 fi
 meminfo() { awk -v k="$1:" '$1 == k { print int($2 / 1024) }' /proc/meminfo; }
-if [ "$(meminfo MemAvailable)" -lt $((HOLD_ANON_MIB + HOLD_FILE_MIB + 2048)) ]; then
-	echo "only $(meminfo MemAvailable) MiB available; need $((HOLD_ANON_MIB + HOLD_FILE_MIB + 2048))" >&2
+need=$((HOLD_ANON_MIB + HOLD_FILE_MIB + OTHER_CACHE_MIB + 512))
+if [ "$(meminfo MemAvailable)" -lt $need ]; then
+	echo "only $(meminfo MemAvailable) MiB available; need $need" >&2
 	exit 1
 fi
 if [ "$(meminfo SwapFree)" -lt 8192 ]; then
@@ -70,6 +78,8 @@ say() { echo "$*" | tee -a "$summary"; }
 run=/run/systemd/system
 work=/run/ltrl84
 cachefile=/var/tmp/ltrl84-cache.bin
+otherfile=/var/tmp/ltrl84-other.bin
+swappiness0=$(cat /proc/sys/vm/swappiness)
 unit=/sys/fs/cgroup/lightrail.slice/lightraild.service
 llama=$unit/llama
 slice_low=/sys/fs/cgroup/lightrail.slice/memory.low
@@ -84,10 +94,11 @@ stop_llama() {
 		done
 		rmdir "$llama" 2>/dev/null || true
 	fi
-	rm -f "$cachefile"
+	rm -f "$cachefile" "$otherfile"
 }
 cleanup() {
-	systemctl stop ltrl84-filler.service 2>/dev/null || true
+	systemctl stop ltrl84-filler.service ltrl84-other.service 2>/dev/null || true
+	echo "$swappiness0" >/proc/sys/vm/swappiness
 	stop_llama
 	systemctl stop lightraild.service 2>/dev/null || true
 	rm -rf "$run/lightraild.service" "$run/lightraild.service.d" "$run/lightrail.slice" "$work"
@@ -119,6 +130,17 @@ open(ready, "w").close()
 while True:
     time.sleep(3600)
 EOF
+# Unprotected page cache: a file written and synced from system.slice.
+cat >"$work/other.py" <<'EOF'
+import os, sys
+path, mib = sys.argv[1], int(sys.argv[2])
+fd = os.open(path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+chunk = b"\x3c" * (1 << 20)
+for _ in range(mib):
+    os.write(fd, chunk)
+os.fsync(fd)
+os.close(fd)
+EOF
 # The filler: anonymous memory in system.slice, touched once, then held.
 cat >"$work/filler.py" <<'EOF'
 import mmap, sys, time
@@ -149,15 +171,16 @@ sample() {
 		"$(stat_of "$llama/memory.stat" pgsteal)" "$(stat_of "$llama/memory.events" low)" >>"$samples"
 }
 
-# phase <name> <llama memory.low bytes> <slice memory.low bytes>
+# phase <name> <slice memory.low bytes> <swappiness> <unprotected cache MiB>
 # Sets PH_RECLAIMED_MIB, PH_FILE_BEFORE, PH_FILE_MIN, PH_LOW_EVENTS, PH_SWAP_MIB.
 phase() {
 	name=$1
+	echo "$3" >/proc/sys/vm/swappiness
 	sync
 	echo 3 >/proc/sys/vm/drop_caches
-	echo "$3" >"$slice_low"
+	echo "$2" >"$slice_low"
 	runuser -u lightrail -- mkdir "$llama"
-	runuser -u lightrail -- sh -c "echo 0 >$llama/memory.swap.max; echo $2 >$llama/memory.low"
+	runuser -u lightrail -- sh -c "echo 0 >$llama/memory.swap.max; echo $low >$llama/memory.low"
 	rm -f "$work/ready"
 	sh -c "echo \$\$ >$llama/cgroup.procs && exec python3 $work/holder.py $HOLD_ANON_MIB $HOLD_FILE_MIB $cachefile $work/ready" &
 	i=0
@@ -171,9 +194,16 @@ phase() {
 	done
 	sleep 2
 	sample "$name" 0
+	# The baseline is taken before the unprotected cache is written, so any
+	# reclaim that writing it causes counts too.
 	steal0=$(stat_of "$llama/memory.stat" pgsteal)
 	low0=$(stat_of "$llama/memory.events" low)
 	file0=$(($(stat_of "$llama/memory.stat" file) >> 20))
+	if [ "$4" -gt 0 ]; then
+		systemd-run -q --wait --unit=ltrl84-other --slice=system.slice --collect \
+			/usr/bin/python3 "$work/other.py" "$otherfile" "$4"
+		sample "$name" 0
+	fi
 	swap0=$(meminfo SwapFree)
 	fill=$(($(meminfo MemAvailable) + OVERSHOOT_MIB))
 	systemd-run -q --unit=ltrl84-filler --slice=system.slice --collect -p OOMScoreAdjust=500 -p RuntimeMaxSec=600 \
@@ -195,57 +225,52 @@ phase() {
 	PH_FILE_BEFORE=$file0
 	PH_FILE_MIN=$filemin
 	PH_SWAP_MIB=$((swap0 - swapmin))
-	say "$name: llama/ memory.low $(($2 >> 20)) MiB, slice memory.low $(($3 >> 20)) MiB; filler $fill MiB for ${t} s, ${PH_SWAP_MIB} MiB swapped; llama/ page cache $file0 -> min $filemin MiB, reclaimed $PH_RECLAIMED_MIB MiB, low events $PH_LOW_EVENTS"
+	say "$name: swappiness $3, unprotected cache $4 MiB, slice memory.low $(($2 >> 20)) MiB; filler $fill MiB for ${t} s, ${PH_SWAP_MIB} MiB swapped; llama/ page cache $file0 -> min $filemin MiB, reclaimed $PH_RECLAIMED_MIB MiB, low events $PH_LOW_EVENTS"
 	stop_llama
 }
 
 low=$(((HOLD_ANON_MIB + HOLD_FILE_MIB + 512) << 20))
 slice=$((14000 << 20))
-say "LTRL-84 memory.low check, $(date -Is), kernel $(uname -r), $(systemctl --version | head -1)"
-say "stand-in: $HOLD_ANON_MIB MiB anonymous + $HOLD_FILE_MIB MiB page cache in llama/; filler asks for MemAvailable + $OVERSHOOT_MIB MiB"
+say "LTRL-84 memory.low check, $(date -Is), kernel $(uname -r), $(systemctl --version | head -1), lru_gen $(cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null || echo none), host swappiness $swappiness0"
+say "stand-in: $HOLD_ANON_MIB MiB anonymous + $HOLD_FILE_MIB MiB page cache in llama/ (memory.low $((low >> 20)) MiB); filler asks for MemAvailable + $OVERSHOOT_MIB MiB"
 say "lightrail.slice memory.low $(cat "$slice_low"), lightraild.service memory.low $(cat "$unit/memory.low"), memory.swap.max $(cat "$unit/memory.swap.max")"
-
-phase protected "$low" "$slice"
-p_recl=$PH_RECLAIMED_MIB p_low=$PH_LOW_EVENTS p_min=$PH_FILE_MIN p_before=$PH_FILE_BEFORE p_swap=$PH_SWAP_MIB
-phase leaf-off 0 "$slice"
-l_recl=$PH_RECLAIMED_MIB l_low=$PH_LOW_EVENTS
-phase slice-off "$low" 0
-s_recl=$PH_RECLAIMED_MIB s_low=$PH_LOW_EVENTS
-echo "$slice" >"$slice_low"
 
 fail=0
 inconclusive=0
-# Protected: at most 2% of the page cache reclaimed, no low events, and the
-# filler really had to swap.
-if [ "$p_swap" -lt 512 ]; then
-	say "INCONCLUSIVE  protected: only $p_swap MiB swapped, so there was little pressure"
-	inconclusive=1
-fi
-if [ "$p_recl" -le $((HOLD_FILE_MIB / 50)) ] && [ "$p_low" -eq 0 ] && [ "$p_min" -ge $((p_before * 98 / 100)) ]; then
-	say "ok    protected: llama/ kept its page cache ($p_recl MiB reclaimed, $p_low low events)"
-else
-	say "FAIL  protected: $p_recl MiB reclaimed from llama/, $p_low low events, page cache $p_before -> $p_min MiB"
-	fail=1
-fi
-# A low event is a reclaim from a cgroup inside its effective protection: the
-# protection reached llama/, and the kernel overrode it because it found too
-# little to reclaim elsewhere (memory.low is best effort).
-if [ "$p_low" -gt 0 ] && [ "$s_low" -eq 0 ]; then
-	say "info  the slice's protection reached llama/ ($p_low low events, none with the slice at 0), but the kernel reclaimed it anyway"
-fi
-# The control: at least a quarter of the page cache reclaimed, or the test
-# cannot tell protection from no pressure.
-if [ "$s_recl" -ge $((HOLD_FILE_MIB / 4)) ]; then
-	say "ok    slice-off control: $s_recl MiB reclaimed from llama/ without the slice's protection"
-else
-	say "INCONCLUSIVE  slice-off control: only $s_recl MiB reclaimed without the slice's protection"
-	inconclusive=1
-fi
-if [ "$l_low" -gt 0 ] || [ "$l_recl" -le $((HOLD_FILE_MIB / 50)) ]; then
-	say "info  leaf-off: with llama/ memory.low 0 the unit's MemoryLow still reached llama/ through memory_recursiveprot ($l_low low events, $l_recl MiB reclaimed)"
-else
-	say "info  leaf-off: no protection reached llama/ with its own memory.low 0 ($l_recl MiB reclaimed, no low events)"
-fi
+held=""
+for cond in "10 0" "10 $OTHER_CACHE_MIB" "60 0" "60 $OTHER_CACHE_MIB"; do
+	set -- $cond
+	sw=$1 other=$2
+	label="swappiness $sw, unprotected cache $other MiB"
+	phase "protected-sw$sw-cache$other" "$slice" "$sw" "$other"
+	p_recl=$PH_RECLAIMED_MIB p_low=$PH_LOW_EVENTS p_min=$PH_FILE_MIN p_before=$PH_FILE_BEFORE p_swap=$PH_SWAP_MIB
+	phase "control-sw$sw-cache$other" 0 "$sw" "$other"
+	c_recl=$PH_RECLAIMED_MIB c_low=$PH_LOW_EVENTS
+	echo "$slice" >"$slice_low"
+	# Protected: at most 2% of the page cache reclaimed and no low events.
+	# Control: at least a quarter reclaimed, or the run cannot tell the two
+	# apart. And the filler must really have had to swap.
+	if [ "$p_recl" -le $((HOLD_FILE_MIB / 50)) ] && [ "$p_low" -eq 0 ] && [ "$p_min" -ge $((p_before * 98 / 100)) ]; then
+		if [ "$c_recl" -lt $((HOLD_FILE_MIB / 4)) ]; then
+			say "INCONCLUSIVE  $label: protected kept its cache, but so did the control ($c_recl MiB reclaimed)"
+			inconclusive=1
+		elif [ "$p_swap" -lt 512 ]; then
+			say "INCONCLUSIVE  $label: only $p_swap MiB swapped, so there was little pressure"
+			inconclusive=1
+		else
+			say "HELD  $label: llama/ kept its page cache ($p_recl MiB reclaimed, no low events); the control lost $c_recl MiB"
+			held="$held [$label]"
+		fi
+	elif [ "$p_low" -gt 0 ] && [ "$c_low" -eq 0 ]; then
+		say "OVERRIDDEN  $label: the protection reached llama/ ($p_low low events, none in the control) but the kernel reclaimed $p_recl MiB of it anyway"
+		fail=1
+	else
+		say "FAIL  $label: $p_recl MiB reclaimed from llama/, $p_low low events (control: $c_recl MiB, $c_low low events)"
+		fail=1
+	fi
+done
+echo "$swappiness0" >/proc/sys/vm/swappiness
+say "held under:${held:- none}"
 
 if [ $fail -ne 0 ]; then
 	exit 1
