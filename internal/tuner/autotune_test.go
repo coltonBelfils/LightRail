@@ -25,6 +25,7 @@ type fakeServer struct {
 	refuse           func(cfg llama.ServerConfig) bool
 	timedEarly       bool
 	warmedSinceStart bool
+	timed            map[string]bool // "fa<on> ub<n> @<depth>" for each edit timed
 }
 
 func (f *fakeServer) Start(ctx context.Context, cfg llama.ServerConfig) error {
@@ -55,6 +56,10 @@ func (f *fakeServer) Edit(ctx context.Context, task EditTask, depth int) (Sample
 		f.timedEarly = true
 	}
 	f.edits++
+	if f.timed == nil {
+		f.timed = map[string]bool{}
+	}
+	f.timed[fmt.Sprintf("fa%v ub%d @%d", f.cfg.FlashAttn, f.cfg.UBatch, depth)] = true
 	p, g := f.rate(*f.cfg, depth)
 	f.now = f.now.Add(time.Duration(float64(PromptTokens)/p*float64(time.Second) + 400/g*float64(time.Second)))
 	s := Sample{PromptN: PromptTokens, PromptTPS: p, GenN: 400, GenTPS: g, OK: true}
@@ -217,6 +222,29 @@ func TestTuneFailures(t *testing.T) {
 	}
 	if _, err := tuner(f, FitReport{}).Tune(context.Background()); err == nil {
 		t.Error("tuned with no passing fit setting")
+	}
+}
+
+// A cache cell with a bad edit at the shallow depth is not timed deep: a
+// cell counts only if every sample at every depth is valid, and a deep
+// timing takes about an hour on the host.
+func TestTuneSkipsDeepAfterShallowFailure(t *testing.T) {
+	f := &fakeServer{now: time.Unix(0, 0), rate: baseRate(nil)}
+	f.ok = func(c llama.ServerConfig, task string, _ int) bool {
+		return !(c.FlashAttn && c.UBatch == 256 && task == "rename")
+	}
+	r, err := tuner(f, primaryFit()).Tune(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.timed["fatrue ub256 @1500"] || f.timed["fatrue ub256 @12000"] {
+		t.Errorf("timed %v; want -ub 256 timed shallow only", f.timed)
+	}
+	if !f.timed["fatrue ub512 @12000"] || !f.timed["fafalse ub128 @12000"] {
+		t.Errorf("timed %v; want the valid cells timed deep", f.timed)
+	}
+	if r.Best.Setting.FlashAttn && r.Best.UBatch == 256 {
+		t.Errorf("best %s has a bad edit", r.Best)
 	}
 }
 
