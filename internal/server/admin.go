@@ -216,9 +216,12 @@ func (a *Admin) activate(w http.ResponseWriter, r *http.Request) {
 		case a.Host.Held():
 			resp.Applies = api.AppliesAfterJob // the job's release reloads it
 		default:
+			// With no run using the model, Step applies the reload now
+			// rather than at the scheduler's next tick.
 			a.Host.Reload()
+			a.Host.Step(r.Context())
 			resp.Applies = api.AppliesNow
-			if a.Host.Idle != nil && !a.Host.Idle(r.Context()) {
+			if a.Host.Pending() {
 				resp.Applies = api.AppliesAfterRun
 			}
 		}

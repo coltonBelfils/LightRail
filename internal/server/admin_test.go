@@ -250,6 +250,27 @@ func TestAdminActivate(t *testing.T) {
 	f.host.idle.Store(true)
 	f.host.h.Step(context.Background())
 	waitFor(t, "deepseek-lite loaded", func() bool { return f.host.h.ActiveID() == "deepseek-lite" })
+
+	// With no run, the reload starts at once: nothing is left pending for
+	// the scheduler's next tick.
+	if err := f.st.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO model_profiles(id, gguf_path, llama_commit, ctx_size, threads_gen, threads_batch,
+			speculative_mode, tuned_at) VALUES ('qwen3-coder-b', '/m/q.gguf', 'e14727229', 16384, 8, 8, 'none', 'now')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec, body = f.local(t, "POST", "/v1/admin/models/qwen3-coder-b/activate", `{"role":"primary"}`)
+	if rec.Code != 200 || body["applies"] != api.AppliesNow {
+		t.Fatalf("idle: %d %v", rec.Code, body)
+	}
+	rec, _ = f.local(t, "GET", "/v1/admin/models", "")
+	list = api.AdminModels{}
+	json.Unmarshal(rec.Body.Bytes(), &list)
+	if list.ReloadPending {
+		t.Fatalf("list right after an idle activation: %+v", list)
+	}
+	waitFor(t, "qwen3-coder-b loaded", func() bool { return f.host.h.ActiveID() == "qwen3-coder-b" })
 }
 
 func waitJob(t *testing.T, f *adminFixture, states ...string) api.Job {

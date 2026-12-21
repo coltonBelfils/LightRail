@@ -179,7 +179,7 @@ func contains(xs []string, x string) bool {
 func appliesText(a string) string {
 	switch a {
 	case api.AppliesNow:
-		return "it is loaded now."
+		return "it is loaded now, or loading."
 	case api.AppliesAfterRun:
 		return "it is loaded when the current run ends."
 	case api.AppliesAfterJob:
