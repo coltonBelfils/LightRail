@@ -324,19 +324,22 @@ func (a *Autotuner) failures(cands []Cell, depths []int) string {
 }
 
 // score returns the mean weighted turn time over depths, and whether every
-// sample at every depth was valid. Cells already timed are not timed again.
+// sample at every depth was valid. Cells already timed are not timed again,
+// and a cell that failed at one depth is not timed at the next: it cannot
+// be chosen, and a deep timing takes about an hour on the host.
 func (a *Autotuner) score(ctx context.Context, c Cell, depths []int) (float64, bool, error) {
 	var sum float64
-	ok := true
 	for _, d := range depths {
 		cr, err := a.measure(ctx, c, d)
 		if err != nil {
 			return 0, false, err
 		}
+		if !cr.OK {
+			return 0, false, nil
+		}
 		sum += cr.TurnS
-		ok = ok && cr.OK
 	}
-	return sum / float64(len(depths)), ok, nil
+	return sum / float64(len(depths)), true, nil
 }
 
 func (a *Autotuner) measure(ctx context.Context, c Cell, depth int) (*CellResult, error) {
