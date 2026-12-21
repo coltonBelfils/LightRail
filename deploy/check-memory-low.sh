@@ -208,9 +208,9 @@ say "lightrail.slice memory.low $(cat "$slice_low"), lightraild.service memory.l
 phase protected "$low" "$slice"
 p_recl=$PH_RECLAIMED_MIB p_low=$PH_LOW_EVENTS p_min=$PH_FILE_MIN p_before=$PH_FILE_BEFORE p_swap=$PH_SWAP_MIB
 phase leaf-off 0 "$slice"
-l_recl=$PH_RECLAIMED_MIB
+l_recl=$PH_RECLAIMED_MIB l_low=$PH_LOW_EVENTS
 phase slice-off "$low" 0
-s_recl=$PH_RECLAIMED_MIB
+s_recl=$PH_RECLAIMED_MIB s_low=$PH_LOW_EVENTS
 echo "$slice" >"$slice_low"
 
 fail=0
@@ -227,6 +227,12 @@ else
 	say "FAIL  protected: $p_recl MiB reclaimed from llama/, $p_low low events, page cache $p_before -> $p_min MiB"
 	fail=1
 fi
+# A low event is a reclaim from a cgroup inside its effective protection: the
+# protection reached llama/, and the kernel overrode it because it found too
+# little to reclaim elsewhere (memory.low is best effort).
+if [ "$p_low" -gt 0 ] && [ "$s_low" -eq 0 ]; then
+	say "info  the slice's protection reached llama/ ($p_low low events, none with the slice at 0), but the kernel reclaimed it anyway"
+fi
 # The control: at least a quarter of the page cache reclaimed, or the test
 # cannot tell protection from no pressure.
 if [ "$s_recl" -ge $((HOLD_FILE_MIB / 4)) ]; then
@@ -235,10 +241,10 @@ else
 	say "INCONCLUSIVE  slice-off control: only $s_recl MiB reclaimed without the slice's protection"
 	inconclusive=1
 fi
-if [ "$l_recl" -le $((HOLD_FILE_MIB / 50)) ]; then
-	say "info  leaf-off: llama/ kept its page cache with its own memory.low 0 ($l_recl MiB reclaimed): the unit's MemoryLow reaches it through memory_recursiveprot"
+if [ "$l_low" -gt 0 ] || [ "$l_recl" -le $((HOLD_FILE_MIB / 50)) ]; then
+	say "info  leaf-off: with llama/ memory.low 0 the unit's MemoryLow still reached llama/ through memory_recursiveprot ($l_low low events, $l_recl MiB reclaimed)"
 else
-	say "info  leaf-off: $l_recl MiB reclaimed with llama/ memory.low 0: llama/ needs its own memory.low"
+	say "info  leaf-off: no protection reached llama/ with its own memory.low 0 ($l_recl MiB reclaimed, no low events)"
 fi
 
 if [ $fail -ne 0 ]; then
