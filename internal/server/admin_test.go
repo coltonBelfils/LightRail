@@ -52,12 +52,13 @@ func (f *fakeOnboarding) Onboard(_ context.Context, req tuner.OnboardRequest) (t
 		return tuner.Onboarded{}, f.err
 	}
 	fields, _ := tuner.Capabilities{PhaseCaps: tuner.DefaultPhaseCaps()}.Fields()
-	return tuner.Onboarded{
-		Fit:        tuner.FitReport{Ctx: 16384},
+	pick := tuner.Pick{
+		Run:        tuner.ProbeRun{Ctx: 16384},
 		Fields:     fields,
 		Tuning:     tuner.Tuning{ThreadsGen: 8, ThreadsBatch: 8, KVTypeK: "q8_0", KVTypeV: "f16", UBatch: 128, SpecType: "none", AvgGenTPS: 5.1},
 		PeakRSSMiB: 13787,
-	}, nil
+	}
+	return tuner.Onboarded{Fit: tuner.FitReport{Ctx: 16384}, Speed: pick, Accuracy: pick}, nil
 }
 
 func (f *fakeOnboarding) Retune(_ context.Context, p tuner.TuneProfile) (tuner.Tuning, error) {

@@ -266,13 +266,16 @@ func (a *Admin) onboard(w http.ResponseWriter, r *http.Request) {
 	}
 	tr := tuner.OnboardRequest{Path: req.GGUFPath, MinCtx: req.MinCtx, AllowSmallCtx: req.AllowSmallCtx}
 	a.start(w, api.JobOnboard, req.ID, req.GGUFPath, func(ctx context.Context, o Onboarding) error {
-		res, err := o.Onboard(ctx, tr)
+		out, err := o.Onboard(ctx, tr)
 		if err != nil {
 			return err
 		}
+		// The speed tuning only, until the accuracy tuning gets its own
+		// profile (LTRL-271).
+		res := out.Speed
 		p := store.Profile{
-			ID: req.ID, GGUFPath: req.GGUFPath, LlamaCommit: a.LlamaCommit, CtxSize: res.Fit.Ctx,
-			SwaFull: res.Fields.SwaFull, EvalOnly: res.Fit.EvalOnly, SandboxMemMiB: a.SandboxMemMiB,
+			ID: req.ID, GGUFPath: req.GGUFPath, LlamaCommit: a.LlamaCommit, CtxSize: res.Run.Ctx,
+			SwaFull: res.Fields.SwaFull, EvalOnly: out.Fit.EvalOnly, SandboxMemMiB: a.SandboxMemMiB,
 			Tuning:        storeTuning(res.Tuning),
 			ThinkStartTag: res.Fields.ThinkStartTag, ThinkEndTagsJSON: res.Fields.ThinkEndTagsJSON,
 			GrammarTriggersJSON: res.Fields.GrammarTriggersJSON, PreservedTokensJSON: res.Fields.PreservedTokensJSON,

@@ -117,7 +117,7 @@ func TestTuneChoosesFastestValidCell(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Cell{Threads: 8, ThreadsBatch: 6, Setting: CacheSetting{"q8_0", "f16", false}, UBatch: 128,
+	want := Cell{Ctx: 16384, Threads: 8, ThreadsBatch: 6, Setting: CacheSetting{"q8_0", "f16", false}, UBatch: 128,
 		Spec: SpecMode{Type: "ngram-mod", NMin: 8, NMax: 16}}
 	if r.Best != want {
 		t.Errorf("best %s\nwant %s", r.Best, want)
@@ -245,6 +245,70 @@ func TestTuneSkipsDeepAfterShallowFailure(t *testing.T) {
 	}
 	if r.Best.Setting.FlashAttn && r.Best.UBatch == 256 {
 		t.Errorf("best %s has a bad edit", r.Best)
+	}
+}
+
+// With each setting at its own context, the speed pick is the fastest
+// cell and the accuracy pick the fastest at the largest context, from the
+// same timings; each gets its own speculative step, and each cell runs at
+// its setting's context.
+func TestTunePicksSpeedAndAccuracy(t *testing.T) {
+	f := &fakeServer{now: time.Unix(0, 0), rate: baseRate(map[string]float64{"ngram-mod-short": 1.10})}
+	ctxs := map[string]int{}
+	rate := f.rate
+	f.rate = func(c llama.ServerConfig, depth int) (float64, float64) {
+		ctxs[fmt.Sprint(c.FlashAttn)] = c.Ctx
+		return rate(c, depth)
+	}
+	fit := FitReport{Ctx: 24576, Passing: []ProbeRun{
+		{Setting: CacheSetting{"q8_0", "q8_0", true}, Ctx: 24576, UBatch: 512, Pass: true},
+		{Setting: CacheSetting{"q8_0", "f16", false}, Ctx: 16384, UBatch: 128, Pass: true, SwaFull: true},
+	}}
+	a := tuner(f, fit)
+	p, err := a.TunePicks(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := p.Speed.Best; s.Ctx != 16384 || s.Setting.FlashAttn || !s.SwaFull || s.Spec.NMin != 8 || !s.Config(a.Base).SwaFull || s.Config(a.Base).Ctx != 16384 {
+		t.Errorf("speed %s (swa %v)", s, s.SwaFull)
+	}
+	if c := p.Accuracy.Best; c.Ctx != 24576 || !c.Setting.FlashAttn || c.UBatch != 512 || c.SwaFull || c.Config(a.Base).Ctx != 24576 {
+		t.Errorf("accuracy %s", c)
+	}
+	if ctxs["true"] != 24576 || ctxs["false"] != 16384 {
+		t.Errorf("contexts run %v", ctxs)
+	}
+	if p.Accuracy.GenTPS <= 0 || p.Speed.GenTPS <= 0 {
+		t.Errorf("rates %v %v", p.Speed.GenTPS, p.Accuracy.GenTPS)
+	}
+	// Both picks' speculative steps ran: the accuracy cell was timed with
+	// ngram-mod 8/16 too.
+	found := false
+	for _, cr := range p.Accuracy.Cells {
+		if cr.Cell.Ctx == 24576 && cr.Cell.UBatch == 512 && cr.Cell.Spec.NMin == 8 {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("no speculative step for the accuracy pick")
+	}
+}
+
+// When every setting passed at the same context, both picks are the same
+// cell and the speculative step runs once.
+func TestTunePicksSameCell(t *testing.T) {
+	f := &fakeServer{now: time.Unix(0, 0), rate: baseRate(nil)}
+	p, err := tuner(f, primaryFit()).TunePicks(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Speed.Best != p.Accuracy.Best {
+		t.Errorf("speed %s, accuracy %s", p.Speed.Best, p.Accuracy.Best)
+	}
+	edits := f.edits
+	f2 := &fakeServer{now: time.Unix(0, 0), rate: baseRate(nil)}
+	if _, err := tuner(f2, primaryFit()).Tune(context.Background()); err != nil || f2.edits != edits {
+		t.Errorf("edits %d with both picks, %d for one (%v)", edits, f2.edits, err)
 	}
 }
 

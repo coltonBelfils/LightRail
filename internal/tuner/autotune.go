@@ -50,18 +50,31 @@ const SpecMargin = 0.05
 
 // Cell is one point of the search.
 type Cell struct {
+	// Ctx is the context the cell's cache setting passed the fit probe at
+	// (each setting is searched at its own, LTRL-265); 0 keeps Base.Ctx.
+	Ctx                   int
 	Threads, ThreadsBatch int
 	Setting               CacheSetting
 	UBatch                int
 	Spec                  SpecMode
+	// SwaFull is the setting's --swa-full from the restore check.
+	SwaFull bool
 }
 
 func (c Cell) String() string {
-	return fmt.Sprintf("-t %d -tb %d, %s, -ub %d, spec %s", c.Threads, c.ThreadsBatch, c.Setting, c.UBatch, c.Spec)
+	s := fmt.Sprintf("-t %d -tb %d, %s, -ub %d, spec %s", c.Threads, c.ThreadsBatch, c.Setting, c.UBatch, c.Spec)
+	if c.Ctx > 0 {
+		s = fmt.Sprintf("ctx %d, %s", c.Ctx, s)
+	}
+	return s
 }
 
 // Config returns base with the cell's settings.
 func (c Cell) Config(base llama.ServerConfig) llama.ServerConfig {
+	if c.Ctx > 0 {
+		base.Ctx = c.Ctx
+	}
+	base.SwaFull = base.SwaFull || c.SwaFull
 	base.ThreadsGen, base.ThreadsBatch = c.Threads, c.ThreadsBatch
 	base.KVTypeK, base.KVTypeV, base.FlashAttn, base.UBatch = c.Setting.TypeK, c.Setting.TypeV, c.Setting.FlashAttn, c.UBatch
 	base.SpecType, base.SpecNgramModNMin, base.SpecNgramModNMax = c.Spec.Type, c.Spec.NMin, c.Spec.NMax
@@ -155,7 +168,15 @@ type Autotuner struct {
 	soaked  bool
 }
 
-// TuneResult is the search's outcome.
+// Picks are the search's two answers from the same timings (LTRL-265).
+// Speed is the fastest valid cell over every passing setting, each at its
+// own context. Accuracy is the fastest valid cell at the largest context
+// any valid cell has. They are the same cell when one setting wins both.
+type Picks struct {
+	Speed, Accuracy TuneResult
+}
+
+// TuneResult is one pick of the search.
 type TuneResult struct {
 	Best      Cell
 	Cells     []CellResult
@@ -190,21 +211,32 @@ func (a *Autotuner) defaults() {
 // ErrNoCell is returned when no cell ran without failing.
 var ErrNoCell = errors.New("no setting produced valid edits")
 
-// Tune searches one axis at a time, each from the best cell so far:
-// generation threads, prefill threads, then cache setting and -ub at both
-// depths, then speculative mode. A cell with any failed sample is never
-// chosen, however fast; a speculative mode is chosen only if it beats none
-// by SpecMargin.
+// Tune runs the search and returns its speed pick.
 func (a *Autotuner) Tune(ctx context.Context) (TuneResult, error) {
+	p, err := a.TunePicks(ctx)
+	return p.Speed, err
+}
+
+// TunePicks searches one axis at a time, each from the best cell so far:
+// generation threads, prefill threads, then cache setting and -ub at both
+// depths, then speculative mode. The cache step keeps two cells, the
+// fastest (speed) and the fastest at the largest context (accuracy), and
+// the speculative step runs for each. A cell with any failed sample is
+// never chosen, however fast; a speculative mode is chosen only if it
+// beats none by SpecMargin.
+func (a *Autotuner) TunePicks(ctx context.Context) (Picks, error) {
 	a.defaults()
 	if len(a.Fit.Passing) == 0 {
-		return TuneResult{}, errors.New("the RAM fit probe passed no setting")
+		return Picks{}, errors.New("the RAM fit probe passed no setting")
 	}
 	defer a.Runner.Stop()
 	first := a.Fit.Passing[0]
-	cur := Cell{Threads: GenThreads[0], ThreadsBatch: BatchThreads[0], Setting: first.Setting, UBatch: first.UBatch, Spec: SpecModes[0]}
+	cur := Cell{Ctx: first.Ctx, Threads: GenThreads[0], ThreadsBatch: BatchThreads[0], Setting: first.Setting,
+		UBatch: first.UBatch, Spec: SpecModes[0], SwaFull: first.SwaFull}
 
-	pick := func(cands []Cell, depths []int) (Cell, error) {
+	// pick keeps the fastest valid cell, or with largestCtx the fastest of
+	// those at the largest context.
+	pick := func(cands []Cell, depths []int, largestCtx bool) (Cell, error) {
 		best, bestS := Cell{}, 0.0
 		found := false
 		for _, c := range cands {
@@ -212,7 +244,16 @@ func (a *Autotuner) Tune(ctx context.Context) (TuneResult, error) {
 			if err != nil {
 				return Cell{}, err
 			}
-			if ok && (!found || s < bestS) {
+			if !ok {
+				continue
+			}
+			better := !found
+			if found && largestCtx && c.Ctx != best.Ctx {
+				better = c.Ctx > best.Ctx
+			} else if found {
+				better = s < bestS
+			}
+			if better {
 				best, bestS, found = c, s, true
 			}
 		}
@@ -230,8 +271,8 @@ func (a *Autotuner) Tune(ctx context.Context) (TuneResult, error) {
 		c.Threads = t
 		cands = append(cands, c)
 	}
-	if cur, err = pick(cands, []int{ShallowDepth}); err != nil {
-		return TuneResult{}, err
+	if cur, err = pick(cands, []int{ShallowDepth}, false); err != nil {
+		return Picks{}, err
 	}
 	// Prefill threads.
 	cands = nil
@@ -240,10 +281,11 @@ func (a *Autotuner) Tune(ctx context.Context) (TuneResult, error) {
 		c.ThreadsBatch = t
 		cands = append(cands, c)
 	}
-	if cur, err = pick(cands, []int{ShallowDepth}); err != nil {
-		return TuneResult{}, err
+	if cur, err = pick(cands, []int{ShallowDepth}, false); err != nil {
+		return Picks{}, err
 	}
-	// Cache setting and -ub, at both depths.
+	// Cache setting and -ub, at both depths, each setting at its own
+	// context. The accuracy pick reuses the speed pick's timings.
 	cands = nil
 	for _, run := range a.Fit.Passing {
 		for _, ub := range UBatches {
@@ -251,19 +293,43 @@ func (a *Autotuner) Tune(ctx context.Context) (TuneResult, error) {
 				continue
 			}
 			c := cur
-			c.Setting, c.UBatch = run.Setting, ub
+			c.Ctx, c.Setting, c.UBatch, c.SwaFull = run.Ctx, run.Setting, ub, run.SwaFull
 			cands = append(cands, c)
 		}
 	}
-	if cur, err = pick(cands, Depths); err != nil {
-		return TuneResult{}, err
+	speed, err := pick(cands, Depths, false)
+	if err != nil {
+		return Picks{}, err
 	}
-	// Speculative mode: none unless a mode is faster by the margin.
+	accuracy, err := pick(cands, Depths, true)
+	if err != nil {
+		return Picks{}, err
+	}
+	// Speculative mode, for each pick.
+	if speed, err = a.spec(ctx, speed); err != nil {
+		return Picks{}, err
+	}
+	if accuracy != speed {
+		if accuracy, err = a.spec(ctx, accuracy); err != nil {
+			return Picks{}, err
+		}
+	} else {
+		accuracy = speed
+	}
+	p := Picks{Speed: a.result(speed), Accuracy: a.result(accuracy)}
+	a.logf("speed: %s (%.1f / %.1f tok/s)", speed, p.Speed.PromptTPS, p.Speed.GenTPS)
+	a.logf("accuracy: %s (%.1f / %.1f tok/s)", accuracy, p.Accuracy.PromptTPS, p.Accuracy.GenTPS)
+	return p, nil
+}
+
+// spec picks cur's speculative mode: none unless a mode is faster by the
+// margin.
+func (a *Autotuner) spec(ctx context.Context, cur Cell) (Cell, error) {
 	none := cur
 	none.Spec = SpecModes[0]
 	noneS, noneOK, err := a.score(ctx, none, []int{ShallowDepth})
 	if err != nil {
-		return TuneResult{}, err
+		return Cell{}, err
 	}
 	modes := SpecModes[1:]
 	if a.Base.DraftPath != "" {
@@ -275,7 +341,7 @@ func (a *Autotuner) Tune(ctx context.Context) (TuneResult, error) {
 		c.Spec = m
 		s, ok, err := a.score(ctx, c, []int{ShallowDepth})
 		if err != nil {
-			return TuneResult{}, err
+			return Cell{}, err
 		}
 		gain := 1 - s/noneS
 		switch {
@@ -290,10 +356,13 @@ func (a *Autotuner) Tune(ctx context.Context) (TuneResult, error) {
 		}
 	}
 	if !noneOK && best == none {
-		return TuneResult{}, fmt.Errorf("%w: spec none failed: %s", ErrNoCell, a.results[key(none, ShallowDepth)].Why)
+		return Cell{}, fmt.Errorf("%w: spec none failed: %s", ErrNoCell, a.results[key(none, ShallowDepth)].Why)
 	}
-	cur = best
+	return best, nil
+}
 
+// result gathers the timings of cur.
+func (a *Autotuner) result(cur Cell) TuneResult {
 	r := TuneResult{Best: cur, BestAt: map[int]CellResult{}}
 	for _, cr := range a.results {
 		r.Cells = append(r.Cells, *cr)
@@ -305,8 +374,7 @@ func (a *Autotuner) Tune(ctx context.Context) (TuneResult, error) {
 		return r.Cells[i].Cell.String()+fmt.Sprint(r.Cells[i].Depth) < r.Cells[j].Cell.String()+fmt.Sprint(r.Cells[j].Depth)
 	})
 	r.PromptTPS, r.GenTPS = rates(r.BestAt[ShallowDepth])
-	a.logf("chosen: %s (%.1f / %.1f tok/s)", cur, r.PromptTPS, r.GenTPS)
-	return r, nil
+	return r
 }
 
 func key(c Cell, depth int) string { return fmt.Sprintf("%s@%d", c, depth) }

@@ -104,14 +104,19 @@ type ProbeRun struct {
 	Failures []Failure
 	// Measured is nil when the arithmetic rejected the setting unloaded.
 	Measured *Measurement
+	// SwaFull is set by the onboarder when the setting's restore check
+	// needed --swa-full (§4.3 item 3).
+	SwaFull bool
 }
 
 // FitReport is the probe's answer for one model.
 type FitReport struct {
 	Runs []ProbeRun
-	// Ctx is the largest context any setting passed at; Passing holds the
-	// settings that passed there, for item 2 to compare. A setting that
-	// passed only at a smaller context is left out.
+	// Ctx is the largest context any setting passed at. Passing holds each
+	// setting's passing run at min_ctx or above, at its own context, for
+	// item 2 to compare (LTRL-265: the speed tuning may pick a smaller,
+	// faster context). Below min_ctx (--allow-small-ctx) it holds only the
+	// settings that passed at Ctx.
 	Ctx      int
 	Passing  []ProbeRun
 	EvalOnly bool // Ctx is below MinCtx (--allow-small-ctx)
@@ -313,8 +318,12 @@ func (p *Prober) Fit(ctx context.Context, path string, o FitOptions) (FitReport,
 	for _, c := range best {
 		r.Ctx = max(r.Ctx, c)
 	}
+	floor := o.MinCtx
+	if r.Ctx < o.MinCtx {
+		floor = r.Ctx
+	}
 	for _, run := range r.Runs {
-		if run.Pass && run.Ctx == r.Ctx {
+		if run.Pass && run.Ctx >= floor {
 			r.Passing = append(r.Passing, run)
 		}
 	}

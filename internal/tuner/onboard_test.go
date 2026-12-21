@@ -300,12 +300,21 @@ func TestFitAllowSmallCtxIsEvalOnly(t *testing.T) {
 	}
 }
 
-// The largest context wins; a setting that passed only lower is dropped.
-func TestFitPassingAtLargestCtx(t *testing.T) {
+// Every setting goes to the search at its own largest context, as long as
+// that is min_ctx or above (LTRL-265): the primary's flash-off setting only
+// fits at 16384, next to flash on at 24576.
+func TestFitKeepsEachSettingAtItsOwnCtx(t *testing.T) {
 	path := modelFile(t, 12848766112, "qwen3moe", qwenKeys)
 	f := &fakeMeasure{pass: func(llama.ServerConfig) bool { return true }}
 	r, _ := prober(f).Fit(context.Background(), path, FitOptions{})
+	if r.Ctx != 24576 || len(r.Passing) != 2 || r.EvalOnly ||
+		!r.Passing[0].Setting.FlashAttn || r.Passing[0].Ctx != 24576 ||
+		r.Passing[1].Setting.FlashAttn || r.Passing[1].Ctx != 16384 || r.Passing[1].UBatch != 128 {
+		t.Errorf("ctx %d, passing %+v", r.Ctx, r.Passing)
+	}
+	// With min_ctx 24576 the flash-off setting is below it and left out.
+	r, _ = prober(f).Fit(context.Background(), path, FitOptions{MinCtx: 24576})
 	if r.Ctx != 24576 || len(r.Passing) != 1 || !r.Passing[0].Setting.FlashAttn {
-		t.Errorf("ctx %d, passing %v", r.Ctx, r.Passing)
+		t.Errorf("min_ctx 24576: ctx %d, passing %+v", r.Ctx, r.Passing)
 	}
 }
