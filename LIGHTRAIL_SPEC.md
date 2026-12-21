@@ -95,7 +95,9 @@ lightrail/
 │   └── toolchains.toml                 # Declarative Tier-2 language adapters (Go, Python, Rust, TS, C...)
 ├── deploy/
 │   ├── lightrail.slice                 # Top-level systemd slice owning MemoryLow protection
-│   └── lightraild.service              # Delegated systemd unit (Watchdog, OOMPolicy=continue)
+│   ├── lightraild.service              # Delegated systemd unit (Watchdog, OOMPolicy=continue)
+│   ├── check-units.sh                  # Root host check of both units, run from /run (nothing installed)
+│   └── check-memory-low.sh             # Root host check that the slice's memory.low reaches llama/ (§9.3)
 ├── scripts/
 │   └── lightrail-pyenv                 # Lock-hashed offline wheel-only venv builder (backed by uv)
 ├── internal/
@@ -865,6 +867,7 @@ lightrail.slice                MemoryLow=14000M
 ```
 
 * `14000M` covers the largest allowed model (`13,845 MiB`) plus the daemon (`128 MiB`).
+* `memory.low` is best effort, and it guards only reclaimable memory: the weights and KV are anonymous memory in a cgroup that cannot swap (`memory.swap.max = 0`), so reclaim never takes them, protected or not. Measured on lenovo-llm on 2026-12-21 (LTRL-84, `deploy/check-memory-low.sh`): the slice's protection reaches `llama/` (`memory.events` `low` counts 117–142 with the slice, 0 with its `memory.low` at 0), but when a `system.slice` process suddenly asked for all available memory plus `1.5 GiB`, the kernel still reclaimed all `2 GiB` of `llama/`'s page cache within 2 s, at `vm.swappiness` 10 and 60 and with `3 GiB` of unprotected cache beside it. That page cache is a clean copy of the GGUF (§4.3 item 1); what keeps the model running under a real shortage is the OOM ordering below and the watchdog (§9.4).
 * `memory.oom.group` kills the whole test process tree together. `OOMPolicy=continue` stops systemd from shutting down the service when that happens.
 * Sandboxed processes start with `oom_score_adj = 800`, so the kernel picks them before the model if the whole host runs short.
 * Sandboxed processes start with an **empty environment** plus an explicit allowlist: `PATH`, `HOME`, `TMPDIR=/tmp`, `LIGHTRAIL_WORKSPACE=/work`, `GOCACHE`, `GOMODCACHE`, `GOMAXPROCS=2`, `GOFLAGS=-p=2`, `RAYON_NUM_THREADS=2`, `MAKEFLAGS=-j2`, `LANG=C.UTF-8`. Capping build/test parallelism to `2` prevents `go test -race` from spiking 8 concurrent `compile`/`gcc` workers past `768 MiB` or hitting `pids.max = 256`. The daemon's `GOMEMLIMIT` never leaks into sandboxes.
@@ -1482,7 +1485,7 @@ Each layer is tested before the next builds on it.
      4. Peak memory fits the budget, with `89 MiB` above the kill threshold in the primary's worst case (§4.2).
      5. Every speculative mode was stable under the grammar and budget; only `ngram-mod` 8/16 on `gpt-oss` was faster (§4.1 item 3, §4.3 item 2).
 1. **Layer 1 — Store, Config, Cgroups & Hardware Supervisor (`internal/store`, `internal/llama`, `internal/tuner`, `internal/sandbox/cgroup.go`, `internal/server/guard.go`)**:
-   * `lightrail.slice` + delegated cgroups (`EffectiveMemoryLow > 0` verified on `llama/`) and `CLONE_INTO_CGROUP` spawn. These come first because the RAM fit probe and watchdog read them.
+   * `lightrail.slice` + delegated cgroups (`EffectiveMemoryLow > 0` verified on `llama/` by its `low` events, `deploy/check-memory-low.sh`; best effort, §9.3) and `CLONE_INTO_CGROUP` spawn. These come first because the RAM fit probe and watchdog read them.
    * Migrations, bounded SQLite pool, `llama-server` supervisor, token-ID `/completion` + `/tokenize` + `/slots` client, think-cap fields, trigger-prefixed GBNF builder, `hwmon`-pinned (`coretemp`/`nvme`) & cgroup-scoped watchdog, and `lr model onboard` / `lr model tune` across the staged GGUFs using a standalone bounded memory-touching helper (no dependency on later layers; `lr model eval` arrives in Layer 4).
    * `guard.go` (Tailscale host auto-allow, own-address refusal, cross-site rejection on reads and writes) and a minimal listener on `8420` that serves only `/v1/health`. Layer 2 needs a real port to prove that sandboxes cannot reach it.
 2. **Layer 2 — Sandbox & Workspace Engine (`internal/sandbox`, `internal/workspace`)**:

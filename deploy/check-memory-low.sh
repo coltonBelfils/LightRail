@@ -25,11 +25,14 @@
 #   60          none           the kernel default, set for the run only
 #   60          OTHER_CACHE_MIB
 #
-# A condition holds when its protected run reclaims almost nothing from
-# llama/ and has no low events (a low event is a reclaim from a cgroup inside
-# its effective protection), while its control loses much of the page cache.
-# Exit 0 when every condition holds, 1 when one does not, 2 when one is
-# inconclusive (no real pressure, or the control kept its cache too).
+# A low event is a reclaim from a cgroup inside its effective protection, so
+# low events in the protected run and none in the control show the slice's
+# protection reaches llama/ (LTRL-84's criterion since the LTRL-268
+# decision). Whether the kernel also kept llama/'s page cache is reported,
+# not failed: on lenovo-llm it did not, in any condition (§9.3).
+# Exit 0 when the protection reached llama/ in every condition, 1 when it did
+# not in one, 2 when one is inconclusive (no low events and nothing
+# reclaimed, so no pressure reached llama/).
 # Takes about 15 minutes, swaps the filler out while it runs, and restores
 # vm.swappiness when it ends.
 set -eu
@@ -247,30 +250,25 @@ for cond in "10 0" "10 $OTHER_CACHE_MIB" "60 0" "60 $OTHER_CACHE_MIB"; do
 	phase "control-sw$sw-cache$other" 0 "$sw" "$other"
 	c_recl=$PH_RECLAIMED_MIB c_low=$PH_LOW_EVENTS
 	echo "$slice" >"$slice_low"
-	# Protected: at most 2% of the page cache reclaimed and no low events.
-	# Control: at least a quarter reclaimed, or the run cannot tell the two
-	# apart. And the filler must really have had to swap.
+	# Reached: low events with the slice and none without it, or the
+	# protected run kept its cache while the control lost it.
 	if [ "$p_recl" -le $((HOLD_FILE_MIB / 50)) ] && [ "$p_low" -eq 0 ] && [ "$p_min" -ge $((p_before * 98 / 100)) ]; then
-		if [ "$c_recl" -lt $((HOLD_FILE_MIB / 4)) ]; then
-			say "INCONCLUSIVE  $label: protected kept its cache, but so did the control ($c_recl MiB reclaimed)"
-			inconclusive=1
-		elif [ "$p_swap" -lt 512 ]; then
-			say "INCONCLUSIVE  $label: only $p_swap MiB swapped, so there was little pressure"
+		if [ "$c_recl" -lt $((HOLD_FILE_MIB / 4)) ] || [ "$p_swap" -lt 512 ]; then
+			say "INCONCLUSIVE  $label: nothing reclaimed from llama/ with or without the slice (control $c_recl MiB, $p_swap MiB swapped)"
 			inconclusive=1
 		else
-			say "HELD  $label: llama/ kept its page cache ($p_recl MiB reclaimed, no low events); the control lost $c_recl MiB"
+			say "HELD  $label: llama/ kept its page cache ($p_recl MiB reclaimed); the control lost $c_recl MiB"
 			held="$held [$label]"
 		fi
 	elif [ "$p_low" -gt 0 ] && [ "$c_low" -eq 0 ]; then
-		say "OVERRIDDEN  $label: the protection reached llama/ ($p_low low events, none in the control) but the kernel reclaimed $p_recl MiB of it anyway"
-		fail=1
+		say "REACHED  $label: the protection reached llama/ ($p_low low events, none in the control); best effort, the kernel still reclaimed $p_recl MiB of its page cache"
 	else
-		say "FAIL  $label: $p_recl MiB reclaimed from llama/, $p_low low events (control: $c_recl MiB, $c_low low events)"
+		say "FAIL  $label: no protection reached llama/: $p_recl MiB reclaimed, $p_low low events (control: $c_recl MiB, $c_low low events)"
 		fail=1
 	fi
 done
 echo "$swappiness0" >/proc/sys/vm/swappiness
-say "held under:${held:- none}"
+say "page cache kept under:${held:- none}"
 
 if [ $fail -ne 0 ]; then
 	exit 1
