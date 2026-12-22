@@ -46,6 +46,9 @@ func TestOnboardOrder(t *testing.T) {
 		},
 		check: func(_ context.Context, k *Checker) (Capabilities, error) {
 			steps = append(steps, "check")
+			if k.Sampling["top_k"] != 20 {
+				t.Errorf("checker sampling %v", k.Sampling)
+			}
 			if k.Format.Name != "chatml" || k.Thinks {
 				t.Errorf("checker %s %v", k.Format.Name, k.Thinks)
 			}
@@ -53,6 +56,9 @@ func TestOnboardOrder(t *testing.T) {
 		},
 		tune: func(_ context.Context, a *Autotuner) (Picks, error) {
 			steps = append(steps, "tune")
+			if r := a.Runner.(*ServerRunner); r.Sampling["top_k"] != 20 {
+				t.Errorf("search sampling %v", r.Sampling)
+			}
 			if a.Base.Ctx != 16384 || len(a.Fit.Passing) != 1 {
 				t.Errorf("tuner %+v", a.Base)
 			}

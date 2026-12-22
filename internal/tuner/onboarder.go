@@ -69,7 +69,7 @@ func (o *Onboarder) logf(format string, args ...any) {
 }
 
 func (o *Onboarder) runner(format Format, think llama.ThinkProfile) *ServerRunner {
-	return &ServerRunner{Cgroup: o.Cgroup, Format: format, Think: think}
+	return &ServerRunner{Cgroup: o.Cgroup, Format: format, Think: think, Sampling: format.Sampling}
 }
 
 func (o *Onboarder) startRunner(ctx context.Context, r *ServerRunner, cfg llama.ServerConfig) error {
@@ -183,7 +183,7 @@ func (o *Onboarder) checkSetting(ctx context.Context, path string, m *Model, for
 		return Capabilities{}, fmt.Errorf("starting llama-server for the checks: %w", err)
 	}
 	k := &Checker{Client: r.Client(), Vocab: vocab, Format: format, Thinks: thinks, SlotDir: o.Base.SlotSavePath,
-		SWA: m.SlidingWindow(), Log: o.Log,
+		SWA: m.SlidingWindow(), Sampling: format.Sampling, Log: o.Log,
 		SWAFull: func(ctx context.Context) (*llama.Client, error) {
 			cfg.SwaFull = true
 			return r.Client(), o.startRunner(ctx, r, cfg)

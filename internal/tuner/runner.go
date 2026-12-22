@@ -132,15 +132,15 @@ type ServerRunner struct {
 	ThinkTokens int // default 250, ACT's MaxThinkTokens
 	// ActionTokens is at most 1,024 (§4.3 item 2).
 	ActionTokens int
-	Sampling     map[string]any
-	Log          io.Writer // llama-server's output
+	Sampling     map[string]any // of the edit turns, which add a seed
+	Log          io.Writer      // llama-server's output
 	LoadTimeout  time.Duration
 
 	cmd    *exec.Cmd
 	exited chan error
 	client *llama.Client
 	filler map[int][]int
-	seq    int
+	turns  map[int]int // edit turns since the start, by depth
 }
 
 func (r *ServerRunner) Start(ctx context.Context, cfg llama.ServerConfig) error {
@@ -165,6 +165,7 @@ func (r *ServerRunner) Start(ctx context.Context, cfg llama.ServerConfig) error 
 	r.cmd, r.exited = cmd, make(chan error, 1)
 	go func() { r.exited <- cmd.Wait() }()
 	r.client, r.filler = llama.NewClient(cfg.URL(), nil), map[int][]int{}
+	r.turns = map[int]int{}
 	timeout := r.LoadTimeout
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
@@ -237,7 +238,9 @@ func (r *ServerRunner) Warm(ctx context.Context, d time.Duration) error {
 // Edit runs one edit turn. The context holds depth tokens before the
 // request: the system message, then code-like filler that stays cached
 // between turns, then the file and the request, which a numbered line
-// keeps from being cached, so each turn prefills them.
+// keeps from being cached, so each turn prefills them. The number is also
+// the seed. It restarts with llama-server and at each depth, so every cell
+// gets the same requests and seeds.
 func (r *ServerRunner) Edit(ctx context.Context, task EditTask, depth int) (Sample, error) {
 	fx, ok := editFixtures[task.Name]
 	if !ok {
@@ -247,8 +250,9 @@ func (r *ServerRunner) Edit(ctx context.Context, task EditTask, depth int) (Samp
 	if err != nil {
 		return Sample{}, err
 	}
-	r.seq++
-	body, err := r.tokens(ctx, fmt.Sprintf("\nRequest %d. File %s:\n\n```go\n%s```\n\n%s", r.seq, fx.path, fx.file, fx.ask), r.Format.UserEnd)
+	r.turns[depth]++
+	turn := r.turns[depth]
+	body, err := r.tokens(ctx, fmt.Sprintf("\nRequest %d. File %s:\n\n```go\n%s```\n\n%s", turn, fx.path, fx.file, fx.ask), r.Format.UserEnd)
 	if err != nil {
 		return Sample{}, err
 	}
@@ -269,7 +273,8 @@ func (r *ServerRunner) Edit(ctx context.Context, task EditTask, depth int) (Samp
 	if action <= 0 || action > 1024 {
 		action = 1024
 	}
-	tr, err := r.Think.RunTurn(ctx, r.client, prompt, llama.TurnSpec{Phase: llama.PhaseAct, Think: think, Action: action, Sampling: r.Sampling}, nil)
+	tr, err := r.Think.RunTurn(ctx, r.client, prompt, llama.TurnSpec{Phase: llama.PhaseAct, Think: think, Action: action,
+		Sampling: mergeFields(r.Sampling, map[string]any{"seed": turn})}, nil)
 	if err != nil {
 		return Sample{}, err
 	}

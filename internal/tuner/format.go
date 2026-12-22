@@ -28,6 +28,9 @@ type Format struct {
 	NoticeOpen, NoticeClose string
 	// EOG are the texts of the model's end-of-generation tokens.
 	EOG []string
+	// Sampling is how LightRail samples the format's models (§4.2), without
+	// a seed. Unset, llama-server's own defaults would apply (LTRL-273).
+	Sampling map[string]any
 }
 
 // ChatML is Qwen3-Coder's format.
@@ -39,6 +42,8 @@ var ChatML = Format{
 	Close:       "<|im_end|>\n",
 	NoticeClose: "<|im_end|>\n<|im_start|>assistant\n",
 	EOG:         []string{"<|im_end|>", "<|endoftext|>"},
+	// Qwen's recommendation for Qwen3-Coder.
+	Sampling: map[string]any{"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repeat_penalty": 1.05},
 }
 
 // HarmonyChat is gpt-oss's format, at low reasoning effort (Question 3b).
@@ -55,6 +60,8 @@ var HarmonyChat = Format{
 	NoticeOpen:  "<|channel|>commentary<|message|>",
 	NoticeClose: "<|end|><|start|>assistant",
 	EOG:         []string{"<|return|>", "<|call|>"},
+	// The user's gpt-oss-coder settings.
+	Sampling: map[string]any{"temperature": 0.2, "top_p": 0.95, "top_k": 40, "repeat_penalty": 1.1, "repeat_last_n": 128},
 }
 
 // GLMChat is GLM-4.7-Flash's format. Its template ends the prompt with
@@ -68,6 +75,8 @@ var GLMChat = Format{
 	NoticeOpen:  "<|user|>",
 	NoticeClose: "<|assistant|>",
 	EOG:         []string{"<|user|>", "<|observation|>", "<|endoftext|>"},
+	// As in Layer 0 Question 3b.
+	Sampling: map[string]any{"temperature": 0.7, "top_p": 1.0},
 }
 
 // ErrUnsupportedFormat means LightRail has no renderer for the model's
