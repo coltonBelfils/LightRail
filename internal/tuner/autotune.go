@@ -1,6 +1,7 @@
 package tuner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -107,9 +108,14 @@ var Tasks = []EditTask{
 // PromptTokens is the code prefill each edit turn times (§4.3 item 2).
 const PromptTokens = 512
 
+// maxPromptN is the most prompt tokens an edit turn may evaluate for its
+// prompt speed to count. Above it the server re-read cached context, and
+// the average over a whole prompt is not the speed of new tokens at depth.
+const maxPromptN = 2 * PromptTokens
+
 // Sample is one timed edit turn.
 type Sample struct {
-	PromptN       int
+	PromptN       int // prompt tokens evaluated, without the cached ones
 	PromptTPS     float64
 	GenN          int
 	GenTPS        float64
@@ -436,6 +442,7 @@ func (a *Autotuner) measure(ctx context.Context, c Cell, depth int) (*CellResult
 		a.soaked = true
 	}
 	cr := &CellResult{Cell: c, Depth: depth, Samples: map[string][]Sample{}, OK: true}
+	reread := ""
 	for rep := 0; rep < a.Reps; rep++ {
 		for _, t := range a.Tasks {
 			s, err := a.Runner.Edit(ctx, t, depth)
@@ -448,6 +455,11 @@ func (a *Autotuner) measure(ctx context.Context, c Cell, depth int) (*CellResult
 			if !s.OK && cr.OK {
 				cr.OK, cr.Why = false, fmt.Sprintf("%s: %s", t.Name, s.Why)
 			}
+			if s.PromptN > maxPromptN {
+				reread = fmt.Sprintf("%s re-read its whole prompt: %d tokens evaluated, want about %d", t.Name, s.PromptN, PromptTokens)
+				a.logf("%s at %d: %s; its prompt speed is not used", c, depth, reread)
+				s.PromptTPS = 0
+			}
 			cr.Samples[t.Name] = append(cr.Samples[t.Name], s)
 		}
 	}
@@ -455,7 +467,7 @@ func (a *Autotuner) measure(ctx context.Context, c Cell, depth int) (*CellResult
 		p, g := medianRates(cr.Samples[t.Name])
 		if p <= 0 || g <= 0 {
 			if cr.OK {
-				cr.OK, cr.Why = false, t.Name+": no rates"
+				cr.OK, cr.Why = false, cmp.Or(reread, t.Name+": no rates")
 			}
 			continue
 		}

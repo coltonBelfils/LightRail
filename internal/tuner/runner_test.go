@@ -44,7 +44,9 @@ func TestEditSampling(t *testing.T) {
 	var got []map[string]any
 	header := harmonyReply("<|start|>assistant<|channel|>final<|message|>")
 	_, c, _ := newFakeLlama(t, "<|return|>", func(prompt string, body map[string]any) string {
-		got = append(got, body)
+		if _, ok := body["seed"]; ok { // not the untimed prefix reads
+			got = append(got, body)
+		}
 		return header(prompt, body)
 	})
 	r := (&Onboarder{}).runner(HarmonyChat, llama.Harmony)
@@ -63,6 +65,31 @@ func TestEditSampling(t *testing.T) {
 			b["repeat_penalty"] != 1.1 || b["repeat_last_n"] != 128.0 {
 			t.Errorf("request %d: seed %v, temperature %v, top_p %v, top_k %v, repeat_penalty %v over %v", i, b["seed"],
 				b["temperature"], b["top_p"], b["top_k"], b["repeat_penalty"], b["repeat_last_n"])
+		}
+	}
+}
+
+// Every edit turn times only the tokens after the filler, on a
+// sliding-window model at every -ub, also right after the depth changes
+// (LTRL-274).
+func TestEditTimesOnlyNewTokens(t *testing.T) {
+	for _, ub := range []int{0, 128, 256, 512} { // 0: no sliding window
+		f, c, _ := newFakeLlama(t, "<|return|>", harmonyReply("<|start|>assistant<|channel|>final<|message|>"))
+		f.swaUBatch, f.maxCkpts = ub, tunerCheckpoints
+		r := (&Onboarder{}).runner(HarmonyChat, llama.Harmony)
+		r.client, r.filler, r.turns = c, map[int][]int{}, map[int]int{}
+		for _, depth := range []int{1500, 1500, 12000, 12000} {
+			for _, task := range Tasks {
+				s, err := r.Edit(context.Background(), task, depth)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The fake splits words into more tokens than a real model.
+				body := max(PromptTokens, len(f.tokenize(editFixtures[task.Name].file+editFixtures[task.Name].ask, true)))
+				if s.PromptN < body || s.PromptN > body+60 {
+					t.Errorf("-ub %d, %s at %d: timed %d prompt tokens, want about %d", ub, task.Name, depth, s.PromptN, body)
+				}
+			}
 		}
 	}
 }

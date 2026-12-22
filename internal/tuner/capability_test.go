@@ -32,6 +32,12 @@ type fakeLlama struct {
 	dir      string
 	reply    func(prompt string, body map[string]any) string
 
+	// A sliding-window model (swaUBatch > 0) goes back only to a context
+	// checkpoint at or before the first new token. The pin takes them
+	// -ub+4 and 4 tokens before each prompt's end and keeps maxCkpts.
+	swaUBatch, maxCkpts int
+	ckpts               []int
+
 	breakCache   bool // every request evaluates its whole prompt
 	breakRestore bool // a restore reports success but keeps nothing
 }
@@ -161,6 +167,19 @@ func (f *fakeLlama) complete(w http.ResponseWriter, r *http.Request, body map[st
 	}
 	if n == len(prompt) {
 		n--
+	}
+	if f.swaUBatch > 0 {
+		f.ckpts = slices.DeleteFunc(f.ckpts, func(c int) bool { return c > n })
+		n = 0
+		if len(f.ckpts) > 0 {
+			n = slices.Max(f.ckpts)
+		}
+		for _, back := range []int{f.swaUBatch + 4, 4} {
+			if at := len(prompt) - back; at > n {
+				f.ckpts = append(f.ckpts, at)
+			}
+		}
+		f.ckpts = f.ckpts[max(0, len(f.ckpts)-f.maxCkpts):]
 	}
 	promptN := len(prompt) - n
 	gen := f.tokenize(f.reply(f.detok(prompt), body), true)

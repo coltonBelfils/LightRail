@@ -1,6 +1,7 @@
 package llama
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,8 +32,10 @@ type ServerConfig struct {
 	FlashAttn    bool
 	UBatch       int
 	SwaFull      bool
-	SlotSavePath string
-	SpecType     string // none, ngram-simple, ngram-mod or draft-simple
+	// CtxCheckpoints is --ctx-checkpoints; 0 is §4.1's 2.
+	CtxCheckpoints int
+	SlotSavePath   string
+	SpecType       string // none, ngram-simple, ngram-mod or draft-simple
 	// SpecNgramModNMin and -NMax are ngram-mod's draft lengths; 0 keeps the
 	// build's default.
 	SpecNgramModNMin int
@@ -89,7 +92,7 @@ func (c ServerConfig) Args() ([]string, error) {
 		"--cache-type-k", c.KVTypeK, "--cache-type-v", c.KVTypeV, "--flash-attn", fa,
 		"-ub", itoa(c.UBatch),
 		"--cache-ram", "0",
-		"--ctx-checkpoints", "2",
+		"--ctx-checkpoints", itoa(cmp.Or(c.CtxCheckpoints, 2)),
 	}
 	if c.SwaFull {
 		args = append(args, "--swa-full")

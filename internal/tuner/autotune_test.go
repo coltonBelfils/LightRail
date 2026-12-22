@@ -23,6 +23,7 @@ type fakeServer struct {
 	rate             func(cfg llama.ServerConfig, depth int) (prompt, gen float64)
 	ok               func(cfg llama.ServerConfig, task string, n int) bool
 	refuse           func(cfg llama.ServerConfig) bool
+	reread           func(cfg llama.ServerConfig, n int) bool // the edit evaluates its whole prompt
 	timedEarly       bool
 	warmedSinceStart bool
 	timed            map[string]bool // "fa<on> ub<n> @<depth>" for each edit timed
@@ -62,7 +63,11 @@ func (f *fakeServer) Edit(ctx context.Context, task EditTask, depth int) (Sample
 	f.timed[fmt.Sprintf("fa%v ub%d @%d", f.cfg.FlashAttn, f.cfg.UBatch, depth)] = true
 	p, g := f.rate(*f.cfg, depth)
 	f.now = f.now.Add(time.Duration(float64(PromptTokens)/p*float64(time.Second) + 400/g*float64(time.Second)))
-	s := Sample{PromptN: PromptTokens, PromptTPS: p, GenN: 400, GenTPS: g, OK: true}
+	n := PromptTokens
+	if f.reread != nil && f.reread(*f.cfg, f.edits) {
+		n, p = depth, 3*p // the average over a whole prompt flatters the cell
+	}
+	s := Sample{PromptN: n, PromptTPS: p, GenN: 400, GenTPS: g, OK: true}
 	if f.ok != nil && !f.ok(*f.cfg, task.Name, f.edits) {
 		s.OK, s.Why = false, "old_block not found"
 	}
@@ -328,5 +333,37 @@ func TestTuneDraftSimpleOnlyWithDraft(t *testing.T) {
 	}
 	if c := (Cell{Spec: SpecMode{Type: "none"}}).Config(a.Base); c.DraftPath != "" {
 		t.Error("draft path kept for spec none")
+	}
+}
+
+// A prompt speed measured over a re-read of the whole prompt is not the
+// speed of new tokens: one such edit is left out of the cell's rate, and a
+// cell with no other prompt speed is refused (LTRL-274).
+func TestTuneRefusesReread(t *testing.T) {
+	f := &fakeServer{now: time.Unix(0, 0), rate: baseRate(nil)}
+	f.reread = func(c llama.ServerConfig, n int) bool {
+		return c.FlashAttn && c.UBatch == 256 || n%6 == 1 // every cell's first edit too
+	}
+	a := tuner(f, primaryFit())
+	r, err := a.Tune(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := 0
+	for _, c := range r.Cells {
+		if c.Cell.Setting.FlashAttn && c.Cell.UBatch == 256 {
+			refused++
+			if c.OK || !strings.Contains(c.Why, "whole prompt") {
+				t.Errorf("%s at %d: ok %v, why %q", c.Cell, c.Depth, c.OK, c.Why)
+			}
+		} else if !c.OK {
+			t.Errorf("%s at %d refused for one re-read: %s", c.Cell, c.Depth, c.Why)
+		}
+	}
+	if refused == 0 || r.Best.UBatch == 256 {
+		t.Errorf("best %s, %d cells refused", r.Best, refused)
+	}
+	if r.PromptTPS > 20 {
+		t.Errorf("prompt rate %.1f includes a re-read", r.PromptTPS)
 	}
 }

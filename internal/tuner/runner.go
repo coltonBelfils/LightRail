@@ -145,6 +145,7 @@ type ServerRunner struct {
 
 func (r *ServerRunner) Start(ctx context.Context, cfg llama.ServerConfig) error {
 	_ = r.Stop()
+	cfg.CtxCheckpoints = tunerCheckpoints
 	args, err := cfg.Args()
 	if err != nil {
 		return err
@@ -237,8 +238,9 @@ func (r *ServerRunner) Warm(ctx context.Context, d time.Duration) error {
 
 // Edit runs one edit turn. The context holds depth tokens before the
 // request: the system message, then code-like filler that stays cached
-// between turns, then the file and the request, which a numbered line
-// keeps from being cached, so each turn prefills them. The number is also
+// between turns, then PromptTokens new ones: a numbered line, which keeps
+// what follows from being cached, a little more filler, the file and the
+// request. Each turn prefills and times just those. The number is also
 // the seed. It restarts with llama-server and at each depth, so every cell
 // gets the same requests and seeds.
 func (r *ServerRunner) Edit(ctx context.Context, task EditTask, depth int) (Sample, error) {
@@ -252,19 +254,35 @@ func (r *ServerRunner) Edit(ctx context.Context, task EditTask, depth int) (Samp
 	}
 	r.turns[depth]++
 	turn := r.turns[depth]
-	body, err := r.tokens(ctx, fmt.Sprintf("\nRequest %d. File %s:\n\n```go\n%s```\n\n%s", turn, fx.path, fx.file, fx.ask), r.Format.UserEnd)
+	number, err := r.tokens(ctx, fmt.Sprintf("\nRequest %d.\n", turn))
 	if err != nil {
 		return Sample{}, err
 	}
-	n := max(0, depth-len(head)-len(body))
+	request, err := r.tokens(ctx, fmt.Sprintf("\nFile %s:\n\n```go\n%s```\n\n%s", fx.path, fx.file, fx.ask), r.Format.UserEnd)
+	if err != nil {
+		return Sample{}, err
+	}
+	// The same filler for every task, so that changing tasks re-reads none.
+	n := max(0, depth-len(head)-PromptTokens)
 	fill, ok := r.filler[n]
 	if !ok {
-		if fill, err = fillTokens(ctx, r.client, n); err != nil {
+		if fill, err = fillTokens(ctx, r.client, n+PromptTokens); err != nil {
 			return Sample{}, err
 		}
 		r.filler[n] = fill
 	}
-	prompt := append(append(append([]int{}, head...), fill...), body...)
+	// Read the head and filler first, untimed. It costs a few tokens when
+	// they are cached, and leaves a context checkpoint where the new
+	// part starts: a sliding-window model can go back only to a checkpoint, and
+	// an edit turn's own are inside that part when -ub is smaller than it.
+	prefix := append(append([]int{}, head...), fill[:n]...)
+	if _, err := r.client.Complete(ctx, llama.Request{Prompt: prefix, NPredict: 1}, nil); err != nil {
+		return Sample{}, fmt.Errorf("reading the filler: %w", err)
+	}
+	// The files are 200-350 tokens; more filler after the number makes the
+	// timed part PromptTokens long, enough to fill the largest -ub.
+	pad := fill[n:][:max(0, PromptTokens-len(number)-len(request))]
+	prompt := append(append(append(prefix, number...), pad...), request...)
 	think := r.ThinkTokens
 	if think == 0 {
 		think = 250
@@ -320,3 +338,8 @@ func checkEdit(tr llama.TurnResult, fx editFixture) error {
 
 // Client is the running llama-server's client, nil before Start.
 func (r *ServerRunner) Client() *llama.Client { return r.client }
+
+// tunerCheckpoints is the tuner's --ctx-checkpoints. Each prompt adds up to
+// two, and the one at the end of the filler must outlive an edit turn, or a
+// sliding-window model reads the filler again before the next one.
+const tunerCheckpoints = 3

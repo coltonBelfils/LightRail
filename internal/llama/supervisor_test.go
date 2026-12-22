@@ -141,6 +141,10 @@ func TestServerArgs(t *testing.T) {
 			t.Errorf("%s: no %q", s, part)
 		}
 	}
+	sec.CtxCheckpoints = 3
+	if got, err = sec.Args(); err != nil || !strings.Contains(strings.Join(got, " "), "--ctx-checkpoints 3 ") {
+		t.Errorf("err %v, args %s: want --ctx-checkpoints 3", err, got)
+	}
 	draft := primaryConfig("x", 8081)
 	draft.SpecType, draft.DraftPath = "draft-simple", "/m/qwen2.5-coder-0.5b-instruct-q8_0.gguf"
 	if got, err := draft.Args(); err != nil || !strings.HasSuffix(strings.Join(got, " "), "--spec-type draft-simple --model-draft /m/qwen2.5-coder-0.5b-instruct-q8_0.gguf") {
