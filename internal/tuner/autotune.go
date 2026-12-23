@@ -14,7 +14,7 @@ import (
 )
 
 // The throughput search (§4.3 item 2): after a heat soak, time edit turns
-// across llama-server's settings and keep the fastest that never fails.
+// across llama-server's settings and keep the fastest valid one.
 
 // SpecMode is one --spec-type with its draft lengths.
 type SpecMode struct {
@@ -113,6 +113,11 @@ const PromptTokens = 512
 // the average over a whole prompt is not the speed of new tokens at depth.
 const maxPromptN = 2 * PromptTokens
 
+// maxBadEdits is how many of a cell's edits at one depth may be wrong
+// before the cell is refused (user decision, LTRL-275): at the model's own
+// temperature a single wrong edit is often chance, not the setting.
+const maxBadEdits = 1
+
 // Sample is one timed edit turn.
 type Sample struct {
 	PromptN       int // prompt tokens evaluated, without the cached ones
@@ -148,8 +153,8 @@ type CellResult struct {
 	// rates: PromptTokens/prompt_tps + OutputTokens/gen_tps. Lower is
 	// better.
 	TurnS float64
-	OK    bool   // every sample OK
-	Why   string // the first failure
+	OK    bool   // at most maxBadEdits samples were not OK
+	Why   string // why not
 }
 
 // Autotuner runs the search.
@@ -227,9 +232,9 @@ func (a *Autotuner) Tune(ctx context.Context) (TuneResult, error) {
 // generation threads, prefill threads, then cache setting and -ub at both
 // depths, then speculative mode. The cache step keeps two cells, the
 // fastest (speed) and the fastest at the largest context (accuracy), and
-// the speculative step runs for each. A cell with any failed sample is
-// never chosen, however fast; a speculative mode is chosen only if it
-// beats none by SpecMargin.
+// the speculative step runs for each. A cell with more than maxBadEdits
+// bad edits at a depth is never chosen, however fast; a speculative mode
+// is chosen only if it beats none by SpecMargin.
 func (a *Autotuner) TunePicks(ctx context.Context) (Picks, error) {
 	a.defaults()
 	if len(a.Fit.Passing) == 0 {
@@ -397,8 +402,8 @@ func (a *Autotuner) failures(cands []Cell, depths []int) string {
 	return strings.Join(out, "; ")
 }
 
-// score returns the mean weighted turn time over depths, and whether every
-// sample at every depth was valid. Cells already timed are not timed again,
+// score returns the mean weighted turn time over depths, and whether the
+// cell was valid at every depth. Cells already timed are not timed again,
 // and a cell that failed at one depth is not timed at the next: it cannot
 // be chosen, and a deep timing takes about an hour on the host.
 func (a *Autotuner) score(ctx context.Context, c Cell, depths []int) (float64, bool, error) {
@@ -442,7 +447,7 @@ func (a *Autotuner) measure(ctx context.Context, c Cell, depth int) (*CellResult
 		a.soaked = true
 	}
 	cr := &CellResult{Cell: c, Depth: depth, Samples: map[string][]Sample{}, OK: true}
-	reread := ""
+	reread, bad := "", 0
 	for rep := 0; rep < a.Reps; rep++ {
 		for _, t := range a.Tasks {
 			s, err := a.Runner.Edit(ctx, t, depth)
@@ -452,8 +457,12 @@ func (a *Autotuner) measure(ctx context.Context, c Cell, depth int) (*CellResult
 				}
 				s = Sample{Why: err.Error()}
 			}
-			if !s.OK && cr.OK {
-				cr.OK, cr.Why = false, fmt.Sprintf("%s: %s", t.Name, s.Why)
+			if !s.OK {
+				bad++
+				a.logf("%s at %d: bad edit %d: %s: %s", c, depth, bad, t.Name, s.Why)
+				if bad > maxBadEdits && cr.OK {
+					cr.OK, cr.Why = false, fmt.Sprintf("%d bad edits, the last %s: %s", bad, t.Name, s.Why)
+				}
 			}
 			if s.PromptN > maxPromptN {
 				reread = fmt.Sprintf("%s re-read its whole prompt: %d tokens evaluated, want about %d", t.Name, s.PromptN, PromptTokens)
@@ -490,9 +499,13 @@ func median(v []float64) float64 {
 	return (v[len(v)/2-1] + v[len(v)/2]) / 2
 }
 
+// medianRates are the median rates of the good edits.
 func medianRates(ss []Sample) (prompt, gen float64) {
 	var p, g []float64
 	for _, s := range ss {
+		if !s.OK {
+			continue
+		}
 		if s.PromptTPS > 0 {
 			p = append(p, s.PromptTPS)
 		}

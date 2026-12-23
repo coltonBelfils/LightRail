@@ -174,14 +174,14 @@ func TestTuneChoosesFastestValidCell(t *testing.T) {
 	}
 }
 
-// A faster mode with one bad edit is not chosen.
+// A faster mode with two bad edits is not chosen.
 func TestTuneSkipsFailingMode(t *testing.T) {
 	f := &fakeServer{now: time.Unix(0, 0), rate: baseRate(map[string]float64{"ngram-mod-short": 1.5, "ngram-mod": 1.08})}
 	n := 0
 	f.ok = func(c llama.ServerConfig, task string, _ int) bool {
 		if c.SpecType == "ngram-mod" && c.SpecNgramModNMin == 8 && task == "rename" {
 			n++
-			return n != 2 // the second rename sample is broken
+			return n != 2 && n != 3 // two rename samples are broken
 		}
 		return true
 	}
@@ -230,9 +230,9 @@ func TestTuneFailures(t *testing.T) {
 	}
 }
 
-// A cache cell with a bad edit at the shallow depth is not timed deep: a
-// cell counts only if every sample at every depth is valid, and a deep
-// timing takes about an hour on the host.
+// A cache cell with too many bad edits at the shallow depth is not timed
+// deep: it cannot be chosen, and a deep timing takes about an hour on the
+// host.
 func TestTuneSkipsDeepAfterShallowFailure(t *testing.T) {
 	f := &fakeServer{now: time.Unix(0, 0), rate: baseRate(nil)}
 	f.ok = func(c llama.ServerConfig, task string, _ int) bool {
@@ -249,7 +249,7 @@ func TestTuneSkipsDeepAfterShallowFailure(t *testing.T) {
 		t.Errorf("timed %v; want the valid cells timed deep", f.timed)
 	}
 	if r.Best.Setting.FlashAttn && r.Best.UBatch == 256 {
-		t.Errorf("best %s has a bad edit", r.Best)
+		t.Errorf("best %s has bad edits", r.Best)
 	}
 }
 
@@ -365,5 +365,53 @@ func TestTuneRefusesReread(t *testing.T) {
 	}
 	if r.PromptTPS > 20 {
 		t.Errorf("prompt rate %.1f includes a re-read", r.PromptTPS)
+	}
+}
+
+// One bad edit at a depth does not rule a cell out, and is left out of its
+// rates; the second one does (LTRL-275).
+func TestTuneAllowsOneBadEdit(t *testing.T) {
+	for _, tc := range []struct {
+		bad int // bad edits of the flash-off cell at each depth
+		off bool
+	}{{0, true}, {1, true}, {2, false}} {
+		f := &fakeServer{now: time.Unix(0, 0)}
+		n, last := 0, 0
+		isBad := func(c llama.ServerConfig) bool { return !c.FlashAttn && c.SpecType == "none" && n <= tc.bad }
+		f.rate = func(c llama.ServerConfig, depth int) (float64, float64) {
+			if !c.FlashAttn && c.SpecType == "none" {
+				if depth != last {
+					n, last = 0, depth
+				}
+				n++
+			}
+			p, g := baseRate(nil)(c, depth)
+			if isBad(c) {
+				return 1000, 1000 // must not reach the cell's score
+			}
+			return p, g
+		}
+		f.ok = func(c llama.ServerConfig, _ string, _ int) bool { return !isBad(c) }
+		var logs []string
+		a := tuner(f, primaryFit())
+		a.Log = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+		r, err := a.Tune(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if off := !r.Best.Setting.FlashAttn; off != tc.off {
+			t.Errorf("%d bad edits: best %s, want flash attention off %v", tc.bad, r.Best, tc.off)
+		}
+		if tc.off && (r.PromptTPS > 100 || r.GenTPS > 100) {
+			t.Errorf("%d bad edits: rates %.1f / %.1f include a bad edit", tc.bad, r.PromptTPS, r.GenTPS)
+		}
+		for _, c := range r.Cells {
+			if !c.Cell.Setting.FlashAttn && c.OK && c.TurnS < 50 {
+				t.Errorf("%d bad edits: %s at %d scored %.1f s with a bad edit's speed", tc.bad, c.Cell, c.Depth, c.TurnS)
+			}
+		}
+		if logged := strings.Contains(strings.Join(logs, "\n"), "bad edit"); logged != (tc.bad > 0) {
+			t.Errorf("%d bad edits: logged %v", tc.bad, logged)
+		}
 	}
 }
